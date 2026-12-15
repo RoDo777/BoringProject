@@ -1,0 +1,47 @@
+
+
+
+
+- Nicht Spieler(0), sondern Spieler(1)
+- Echtes Board grösser
+ - Verhältnisse: 1010 x 572 = 1,765
+ - 1920 x 1080 = 1,76
+ - 1010 x 572  = 1,765
+ - 1670 x 889 = 1670 x 890 = 1,88 ???
+ 
+- Fake Board viel grösser (800 x 680?)
+- ELO auslesen über WebCall?
+- Wer ist am Zug? .. dessen Stats hervorheben
+- Wer dran ist, wird als 1. angezeigt, dann die andern 3
+
+
+geplant:
+- Spielstand:
+  - Spiel-Punkte (am besten danach sortiert die Spieler, farbig)
+  - Länge Straße (und hinweis wer bald eine bekommt)
+  - Gespielte Ritter
+  
+- Würfel-Statistik
+- Ressourcen-Karten auf der Hand (auch mit Unsicherheit)
+- Anzahl Karten auf dem Stapel
+- Hinweis, wenn man was bauen kann (Stadt, Straße)
+- .. auch was ein anderer bauen kann
+
+Analyse:
+  - beim Setzen: 
+    - welches Gebäude bringt die meisten Punke
+	
+  - wer geht auf längste Straße (wg. viele Holz+Lehm Felder)
+  - wer geht auf Ritter (mit viel Erz, Weizen, Schafe)
+  - wer geht auf bestimmten Hafen (viele Punkte von einer Farbe)
+  
+Generelle Board-Analyse
+- welcher Hafen ist lukrativ, weil viele Punkte
+  
+
+
+ganz geheim:
+- ob man Dev-Karten-Stapel auslesen kann !
+- ob man ELO auslesen kann im Board
+- in Chat schreiben über Oberfläche (mit vorformulierten Dingen)
+- in Chat posten, was die meisten Augen hat

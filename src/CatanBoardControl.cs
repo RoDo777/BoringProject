@@ -17,9 +17,11 @@ namespace CoreWebView2
     {
         public int X { get; set; }
         public int Y { get; set; }
-        public int CornerIndex { get; set; } // 0 bis 5
+        public int CornerIndex { get; set; } // 0=R-O, 1=R-U, 2=U, 3=L-U, 4=L-O, 5=O
         public int PlayerId { get; set; }
         public bool IsCity { get; set; }
+        public string VertexKey { get; set; } = string.Empty;
+        public string ProtocolLabel { get; set; } = string.Empty;
     }
 
     public class CatanRoad
@@ -29,12 +31,44 @@ namespace CoreWebView2
         public int CornerIndex1 { get; set; }
         public int CornerIndex2 { get; set; }
         public int PlayerId { get; set; }
+        public string EdgeKey { get; set; } = string.Empty;
+        public string VertexKey1 { get; set; } = string.Empty;
+        public string VertexKey2 { get; set; } = string.Empty;
+        public string ProtocolLabel { get; set; } = string.Empty;
     }
 
     public class CatanBoardControl : Control
     {
+        private static readonly string[] CornerNames = { "R-O", "R-U", "U", "L-U", "L-O", "O" };
+
+        private static readonly (int dx, int dy, int c1, int c2, string edgeName)[] NeighborDirs =
+        {
+            ( 1,  0, 0, 1, "R"),
+            ( 0,  1, 1, 2, "R-U"),
+            (-1,  1, 2, 3, "L-U"),
+            (-1,  0, 3, 4, "L"),
+            ( 0, -1, 4, 5, "L-O"),
+            ( 1, -1, 5, 0, "R-O")
+        };
+
+        public static readonly Dictionary<int, int> PlayerColorMap = new()
+        {
+            { 0, 0 }, // Rot
+            { 1, 4 }, // Braun
+            { 2, 1 }, // Blau
+            { 3, 5 }  // Grün
+        };
+
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public List<CatanHexTile> Tiles { get; set; } = new();
+
+        [Browsable(false)]
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public List<CatanBuilding> Buildings { get; set; } = new List<CatanBuilding>();
+
+        [Browsable(false)]
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public List<CatanRoad> Roads { get; set; } = new List<CatanRoad>();
 
         public CatanBoardControl()
         {
@@ -49,12 +83,177 @@ namespace CoreWebView2
             foreach (var tile in Tiles)
             {
                 tile.HasRobber = (tile.X == targetX && tile.Y == targetY);
-                if (tile.HasRobber)
-                {
-                    Debug.WriteLine($"[[Robber]] {DateTime.Now:HH:mm:ss} Räuber bewegt sich auf Feld ({targetX}, {targetY})");
-                }
             }
             Invalidate();
+        }
+
+        public static bool TryMapAxialToRowCol(int x, int y, out int row, out int col)
+        {
+            row = 0;
+            col = 0;
+            if (y < -2 || y > 2) return false;
+
+            row = y + 3;
+            int minX = Math.Max(-2, -2 - y);
+            int maxX = Math.Min(2, 2 - y);
+            if (x < minX || x > maxX) return false;
+
+            col = x - minX + 1;
+            return true;
+        }
+
+        public static string ToProtocolResource(string terrainType) => terrainType switch
+        {
+            "Wood" => "Holz",
+            "Clay" => "Lehm",
+            "Brick" => "Lehm",
+            "Sheep" => "Schaf",
+            "Wheat" => "Weiz",
+            "Ore" => "Erz",
+            "Desert" => "Wüst",
+            _ => "?"
+        };
+
+        public static int GetColorIdForPlayer(int playerId)
+        {
+            if (PlayerColorMap.TryGetValue(playerId, out int cId)) return cId;
+            return playerId % 6;
+        }
+
+        public static string GetPlayerColorName(int playerId) => GetColorIdForPlayer(playerId) switch
+        {
+            0 => "Rot",
+            1 => "Blau",
+            2 => "Gelb",
+            3 => "Pink",
+            4 => "Braun",
+            5 => "Grün",
+            _ => $"Sp{playerId}"
+        };
+
+        public static Color GetPlayerDrawingColor(int playerId) => GetColorIdForPlayer(playerId) switch
+        {
+            0 => Color.FromArgb(220, 35, 35),  // Rot
+            1 => Color.FromArgb(30, 120, 215), // Blau
+            2 => Color.FromArgb(240, 165, 20), // Gelb/Orange
+            3 => Color.FromArgb(225, 45, 165), // Pink
+            4 => Color.FromArgb(145, 78, 36),  // Braun
+            5 => Color.FromArgb(40, 165, 55),  // Grün
+            _ => Color.Gray
+        };
+
+        public static string MakeVertexKey((int x, int y) h1, (int x, int y) h2, (int x, int y) h3)
+        {
+            var arr = new[] { h1, h2, h3 };
+            Array.Sort(arr, (a, b) => a.y != b.y ? a.y.CompareTo(b.y) : a.x.CompareTo(b.x));
+            return $"{arr[0].x},{arr[0].y}|{arr[1].x},{arr[1].y}|{arr[2].x},{arr[2].y}";
+        }
+
+        public static string MakeEdgeKey((int x, int y) a, (int x, int y) b)
+        {
+            bool aFirst = a.y < b.y || (a.y == b.y && a.x <= b.x);
+            var p1 = aFirst ? a : b;
+            var p2 = aFirst ? b : a;
+            return $"{p1.x},{p1.y}~{p2.x},{p2.y}";
+        }
+
+        public static bool TryVertexToLandCorner(
+            (int x, int y) h1, (int x, int y) h2, (int x, int y) h3,
+            out int landX, out int landY, out int cornerIndex, out string protocolLabel)
+        {
+            landX = 0; landY = 0; cornerIndex = 0; protocolLabel = "";
+
+            var list = new[] { h1, h2, h3 };
+            var landCandidates = list
+                .Where(h => TryMapAxialToRowCol(h.x, h.y, out _, out _))
+                .OrderBy(h => h.y).ThenBy(h => h.x)
+                .ToList();
+
+            if (landCandidates.Count == 0) return false;
+
+            var anchor = landCandidates[0];
+            var others = list.Where(h => h != anchor).ToArray();
+            if (others.Length != 2) return false;
+
+            int sumDx = (others[0].x - anchor.x) + (others[1].x - anchor.x);
+            int sumDy = (others[0].y - anchor.y) + (others[1].y - anchor.y);
+
+            cornerIndex = (sumDx, sumDy) switch
+            {
+                (2, -1) => 0,
+                (1, 1) => 1,
+                (-1, 2) => 2,
+                (-2, 1) => 3,
+                (-1, -1) => 4,
+                (1, -2) => 5,
+                _ => -1
+            };
+
+            if (cornerIndex < 0) return false;
+
+            landX = anchor.x;
+            landY = anchor.y;
+            TryMapAxialToRowCol(landX, landY, out int row, out int col);
+            protocolLabel = $"T({row}-{col}) {CornerNames[cornerIndex]}";
+            return true;
+        }
+
+        public static bool TryEdgeToLandCorners(
+            (int x, int y) a, (int x, int y) b,
+            out int landX, out int landY, out int c1, out int c2,
+            out string vertexKey1, out string vertexKey2, out string protocolLabel)
+        {
+            landX = 0; landY = 0; c1 = 0; c2 = 0;
+            vertexKey1 = ""; vertexKey2 = ""; protocolLabel = "";
+
+            bool aLand = TryMapAxialToRowCol(a.x, a.y, out _, out _);
+            bool bLand = TryMapAxialToRowCol(b.x, b.y, out _, out _);
+            if (!aLand && !bLand) return false;
+
+            (int x, int y) anchor;
+            (int x, int y) other;
+            if (aLand && bLand)
+            {
+                bool aFirst = a.y < b.y || (a.y == b.y && a.x <= b.x);
+                anchor = aFirst ? a : b;
+                other = aFirst ? b : a;
+            }
+            else
+            {
+                anchor = aLand ? a : b;
+                other = aLand ? b : a;
+            }
+
+            int dx = other.x - anchor.x;
+            int dy = other.y - anchor.y;
+
+            int dirIdx = -1;
+            for (int i = 0; i < NeighborDirs.Length; i++)
+            {
+                if (NeighborDirs[i].dx == dx && NeighborDirs[i].dy == dy)
+                {
+                    dirIdx = i;
+                    break;
+                }
+            }
+            if (dirIdx < 0) return false;
+
+            var dPrev = NeighborDirs[(dirIdx + 5) % 6];
+            var dNext = NeighborDirs[(dirIdx + 1) % 6];
+            var common1 = (anchor.x + dPrev.dx, anchor.y + dPrev.dy);
+            var common2 = (anchor.x + dNext.dx, anchor.y + dNext.dy);
+
+            vertexKey1 = MakeVertexKey(anchor, other, common1);
+            vertexKey2 = MakeVertexKey(anchor, other, common2);
+
+            landX = anchor.x;
+            landY = anchor.y;
+            c1 = NeighborDirs[dirIdx].c1;
+            c2 = NeighborDirs[dirIdx].c2;
+
+            TryMapAxialToRowCol(landX, landY, out int row, out int col);
+            protocolLabel = $"T({row}-{col}) {NeighborDirs[dirIdx].edgeName}";
+            return true;
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -65,7 +264,6 @@ namespace CoreWebView2
 
             if (Tiles == null || Tiles.Count == 0) return;
 
-            // Optimalen Radius aus verfügbarer Breite und Höhe berechnen (mit 20px Rand)
             float padding = 20f;
             float availW = Math.Max(100f, Width - padding * 2f);
             float availH = Math.Max(100f, Height - padding * 2f);
@@ -77,10 +275,13 @@ namespace CoreWebView2
             float originX = Width / 2f;
             float originY = Height / 2f;
 
+            var tileCenters = new Dictionary<(int x, int y), PointF>();
+
             foreach (var tile in Tiles)
             {
                 float cx = originX + radius * ((float)Math.Sqrt(3) * tile.X + (float)Math.Sqrt(3) / 2f * tile.Y);
                 float cy = originY + radius * (1.5f * tile.Y);
+                tileCenters[(tile.X, tile.Y)] = new PointF(cx, cy);
 
                 PointF[] corners = GetHexCorners(cx, cy, radius);
 
@@ -98,6 +299,56 @@ namespace CoreWebView2
                 if (tile.HasRobber)
                 {
                     DrawRobber(g, cx, cy, radius);
+                }
+            }
+
+            if (Roads != null && Roads.Count > 0)
+            {
+                float outerW = Math.Max(6f, radius * 0.17f);
+                float innerW = Math.Max(3.5f, radius * 0.10f);
+
+                foreach (var road in Roads)
+                {
+                    if (!tileCenters.TryGetValue((road.X1, road.Y1), out var center)) continue;
+                    if (road.CornerIndex1 < 0 || road.CornerIndex1 > 5 || road.CornerIndex2 < 0 || road.CornerIndex2 > 5) continue;
+
+                    PointF[] corners = GetHexCorners(center.X, center.Y, radius);
+                    using var outline = new Pen(Color.FromArgb(230, 20, 20, 20), outerW) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                    using var fill = new Pen(GetPlayerDrawingColor(road.PlayerId), innerW) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+
+                    g.DrawLine(outline, corners[road.CornerIndex1], corners[road.CornerIndex2]);
+                    g.DrawLine(fill, corners[road.CornerIndex1], corners[road.CornerIndex2]);
+                }
+            }
+
+            if (Buildings != null && Buildings.Count > 0)
+            {
+                foreach (var b in Buildings)
+                {
+                    if (!tileCenters.TryGetValue((b.X, b.Y), out var center)) continue;
+                    if (b.CornerIndex < 0 || b.CornerIndex > 5) continue;
+
+                    PointF pt = GetHexCorners(center.X, center.Y, radius)[b.CornerIndex];
+                    Color pCol = GetPlayerDrawingColor(b.PlayerId);
+
+                    using var fill = new SolidBrush(pCol);
+                    using var border = new Pen(Color.Black, Math.Max(1.8f, radius * 0.04f));
+
+                    if (b.IsCity)
+                    {
+                        float half = Math.Max(7f, radius * 0.23f);
+                        var rect = new RectangleF(pt.X - half, pt.Y - half, half * 2f, half * 2f);
+                        g.FillRectangle(fill, rect);
+                        g.DrawRectangle(border, rect.X, rect.Y, rect.Width, rect.Height);
+                        using var innerWhite = new Pen(Color.White, 1.3f);
+                        g.DrawRectangle(innerWhite, rect.X + 2.2f, rect.Y + 2.2f, Math.Max(2f, rect.Width - 4.4f), Math.Max(2f, rect.Height - 4.4f));
+                    }
+                    else
+                    {
+                        float r = Math.Max(5.5f, radius * 0.17f);
+                        g.FillEllipse(fill, pt.X - r, pt.Y - r, r * 2f, r * 2f);
+                        g.DrawEllipse(border, pt.X - r, pt.Y - r, r * 2f, r * 2f);
+                    }
                 }
             }
         }
@@ -119,10 +370,7 @@ namespace CoreWebView2
 
         private void DrawNumberChit(Graphics g, float cx, float cy, int number, float radius)
         {
-            // Wertigkeit: 6/8 -> 5, 5/9 -> 4, 4/10 -> 3, 3/11 -> 2, 2/12 -> 1
             int strength = 6 - Math.Abs(7 - number);
-
-            // Kreisgröße abgestuft nach Wertigkeit
             float circleFactor = strength switch
             {
                 5 => 0.45f,
@@ -134,7 +382,6 @@ namespace CoreWebView2
             float chitRadius = radius * circleFactor;
             var chitRect = new RectangleF(cx - chitRadius, cy - chitRadius, chitRadius * 2f, chitRadius * 2f);
 
-            // Strichstärke des Kreis-Rands: 5px, 4px, 3px, 2px, 1px (leicht an Fenstergröße skaliert)
             float scale = Math.Max(0.75f, radius / 60f);
             float borderWidth = Math.Max(1f, strength * scale);
 
@@ -143,7 +390,6 @@ namespace CoreWebView2
             g.FillEllipse(bgBrush, chitRect);
             g.DrawEllipse(borderPen, chitRect);
 
-            // Schriftgröße abgestuft nach Wertigkeit: 15, 13, 11, 10, 9
             float baseFontSize = strength switch
             {
                 5 => 15f,
@@ -163,11 +409,8 @@ namespace CoreWebView2
             g.DrawString(number.ToString(), font, textBrush, cx, cy + 0.5f, sf);
         }
 
-
-        // Robber als Sechseck (statt Kreis)
         private void DrawRobber(Graphics g, float cx, float cy, float radius)
         {
-            // Immer gleich großes inneres Sechseck um den Zahlenkreis, mit Luft bis zu den Straßen-Kanten
             float robberRadius = radius * 0.78f;
             float ringThickness = Math.Max(4f, radius * 0.11f);
 
@@ -190,18 +433,14 @@ namespace CoreWebView2
         public void LoadDemoBoard()
         {
             Tiles.Clear();
+            Buildings.Clear();
+            Roads.Clear();
 
-            // Echte Catan-Schnecke gegen den Uhrzeigersinn (Start oben links bei 5, Wüste im Zentrum)
             (int x, int y, string res, int num)[] demo = {
-                // Reihe 1
                 (0, -2, "Wood", 5), (1, -2, "Clay", 10), (2, -2, "Sheep", 8),
-                // Reihe 2
                 (-1, -1, "Sheep", 2), (0, -1, "Wheat", 9), (1, -1, "Wheat", 11), (2, -1, "Wood", 4),
-                // Reihe 3
                 (-2, 0, "Wheat", 6), (-1, 0, "Ore", 4), (0, 0, "Desert", 0), (1, 0, "Sheep", 3), (2, 0, "Ore", 8),
-                // Reihe 4
                 (-2, 1, "Clay", 3), (-1, 1, "Clay", 5), (0, 1, "Wood", 6), (1, 1, "Wheat", 12),
-                // Reihe 5
                 (-2, 2, "Ore", 8), (-1, 2, "Wood", 10), (0, 2, "Sheep", 9)
             };
 

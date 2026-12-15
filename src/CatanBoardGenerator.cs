@@ -827,6 +827,24 @@ namespace CoreWebView2
 
             return tileDict.Values.ToList();
         }
+
+        // Definition der 9 Hafen-Typen
+        private static readonly string[] HarborTypes = { "Holz", "Lehm", "Schaf", "Weiz", "Erz", "?", "?", "?", "?" };
+
+        public static List<string> GenerateHarborsFromSeed(int seed)
+        {
+            var rng = new Random(seed);
+            var harbors = HarborTypes.OrderBy(_ => rng.Next()).ToList();
+
+            // Gibt die formatierten Hafen-Zeilen für unser Protokoll zurück
+            var result = new List<string>();
+            for (int i = 0; i < harbors.Count; i++)
+            {
+                result.Add($"HAF: {harbors[i]}(Randpos {i + 1})");
+            }
+            return result;
+        }
+
         public static List<CatanHexTile> GenerateFromSeedALT(int seed)
         {
             //var rng = new FastRandom(seed);

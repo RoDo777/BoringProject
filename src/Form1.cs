@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using System.IO;
@@ -12,7 +13,6 @@ namespace CoreWebView2
             InitializeComponent();
         }
 
-        // Blacklist für uninteressante administrative Events
         private readonly HashSet<string> _blacklist = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "BLACKLIST_GET_BLOCKED_PLAYERS",
@@ -26,12 +26,76 @@ namespace CoreWebView2
         private Button _btnZoomIn;
         private Label _lblZoom;
 
+        private Label _lblStatus;
+        private CheckBox _chkAutoSync;
+        private CheckBox _chkEdit;
+        private TextBox _txtProtocol;
+        private Button _btnCopyProtocol;
+        private Button _btnCopyDump;
+        private Button _btnRefreshProtocol;
 
-
+        private bool _isUpdatingProtocolText = false;
+        private readonly StringBuilder _actionDump = new StringBuilder();
+        private int _actionDumpCount = 0;
 
         private int _currentSeed = 0;
 
-        // Datei-Logging: Bei jedem Start eine neue Datei mit Zeitstempel im Programmordner
+        private sealed class PlayerTrack
+        {
+            public int Index;
+            public string Name = "";
+            public int[] Res = new int[5]; // 0=Holz, 1=Lehm, 2=Schaf, 3=Weiz, 4=Erz
+            public int TotalCards = 0;
+            public int UnknownGained = 0;
+            public bool HandUncertain = false;
+            public int DevCardsInHand = 0;
+            public List<string> OwnDevCards = new();
+            public int KnightsPlayed = 0;
+            public int StartSettlementsPlaced = 0;
+            public int LongestRoadLen = 0;
+            public int SettlementsCount = 0;
+            public int CitiesCount = 0;
+        }
+
+        private sealed class BuildingRecord
+        {
+            public CatanBuilding Visual = null!;
+            public (int x, int y)[] Hexes = Array.Empty<(int x, int y)>();
+        }
+
+        private static readonly string[] ResNames = { "Holz", "Lehm", "Schaf", "Weiz", "Erz" };
+
+        // Definition der 9 Hafen-Typen
+        private static readonly string[] HarborTypes = { "Holz", "Lehm", "Schaf", "Weiz", "Erz", "?", "?", "?", "?" };
+        private List<string> _currentHarbors = new();
+
+        private void GenerateHarbors(int seed)
+        {
+            var rng = new Random(seed);
+            var shuffled = HarborTypes.OrderBy(_ => rng.Next()).ToList();
+
+            _currentHarbors.Clear();
+            for (int i = 0; i < shuffled.Count; i++)
+            {
+                _currentHarbors.Add($"HAF: {shuffled[i]}(Pos {i + 1})");
+            }
+        }
+
+
+        private readonly Dictionary<int, PlayerTrack> _players = new();
+        private readonly Dictionary<string, (int prefColor, int altColor)> _pendingColorPrefs = new(StringComparer.OrdinalIgnoreCase);
+        private readonly List<BuildingRecord> _buildingRecords = new();
+        private readonly HashSet<string> _processedActionKeys = new();
+        private int _myPlayerIndex = -1;
+        private int _activePlayerIndex = -1;
+        private int _longestRoadHolder = -1;
+        private int _longestRoadBest = 4;
+        private int _largestArmyHolder = -1;
+        private int _largestArmyBest = 2;
+        private string _lastDiceText = "-";
+        private string _lastActionHint = "noch kein Zug";
+        private string _activeTradeOffer = "";
+
         private readonly string _logFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, $"catan_log_{DateTime.Now:yyyyMMdd_HHmmss}.txt");
         private readonly object _fileLock = new object();
 
@@ -47,25 +111,19 @@ namespace CoreWebView2
             catch { }
         }
 
-        private void ChangeWebZoom(double delta)
-        {
-            SetWebZoom(webView21.ZoomFactor + delta);
-        }
+        private void ChangeWebZoom(double delta) => SetWebZoom(webView21.ZoomFactor + delta);
 
         private void SetWebZoom(double targetZoom)
         {
             double clamped = Math.Clamp(Math.Round(targetZoom, 2), 0.50, 2.00);
             webView21.ZoomFactor = clamped;
-            if (_lblZoom is not null)
-            {
-                _lblZoom.Text = $"{Math.Round(clamped * 100)}%";
-            }
+            if (_lblZoom is not null) _lblZoom.Text = $"{Math.Round(clamped * 100)}%";
         }
+
         private async void Form1_Load(object sender, EventArgs e)
         {
             this.WindowState = FormWindowState.Maximized;
 
-            // Eventuelle Designer-Anchors/Docks lösen, damit ArrangeLayout() volle Kontrolle hat
             webView21.Dock = DockStyle.None;
             treeView1.Dock = DockStyle.None;
             textBox1.Dock = DockStyle.None;
@@ -75,13 +133,14 @@ namespace CoreWebView2
             textBox1.Anchor = AnchorStyles.Top | AnchorStyles.Left;
             listBox1.Anchor = AnchorStyles.Top | AnchorStyles.Left;
 
-            // Catan-Board-Visualisierung erzeugen
             _boardView = new CatanBoardControl();
             this.Controls.Add(_boardView);
             _boardView.BringToFront();
             _boardView.LoadDemoBoard();
 
-            // Uhr-Label erzeugen
+            InitCockpitControls();
+            ResetMatchState(keepNames: false);
+
             _lblClock = new Label
             {
                 Text = DateTime.Now.ToString("HH:mm:ss"),
@@ -91,33 +150,13 @@ namespace CoreWebView2
                 AutoSize = true
             };
 
-            _btnZoomOut = new Button
-            {
-                Text = "-",
-                Size = new Size(28, 22),
-                FlatStyle = FlatStyle.Flat,
-                Cursor = Cursors.Hand
-            };
-            _lblZoom = new Label
-            {
-                Text = "100%",
-                AutoSize = false,
-                Size = new Size(46, 22),
-                TextAlign = ContentAlignment.MiddleCenter,
-                Font = new Font("Consolas", 9.5f, FontStyle.Bold),
-                Cursor = Cursors.Hand
-            };
-            _btnZoomIn = new Button
-            {
-                Text = "+",
-                Size = new Size(28, 22),
-                FlatStyle = FlatStyle.Flat,
-                Cursor = Cursors.Hand
-            };
+            _btnZoomOut = new Button { Text = "-", Size = new Size(28, 22), FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand };
+            _lblZoom = new Label { Text = "100%", AutoSize = false, Size = new Size(46, 22), TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Consolas", 9.5f, FontStyle.Bold), Cursor = Cursors.Hand };
+            _btnZoomIn = new Button { Text = "+", Size = new Size(28, 22), FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand };
 
             _btnZoomOut.Click += (s, args) => ChangeWebZoom(-0.03);
             _btnZoomIn.Click += (s, args) => ChangeWebZoom(0.03);
-            _lblZoom.Click += (s, args) => SetWebZoom(1.0); // Klick auf die Prozentzahl setzt auf 100 % zurück
+            _lblZoom.Click += (s, args) => SetWebZoom(1.0);
 
             this.Controls.Add(_btnZoomOut);
             this.Controls.Add(_lblZoom);
@@ -126,17 +165,19 @@ namespace CoreWebView2
             _lblZoom.BringToFront();
             _btnZoomIn.BringToFront();
 
-
             this.Controls.Add(_lblClock);
             _lblClock.BringToFront();
 
-            // Event-Verdrahtung
             treeView1.AfterSelect += TreeView1_AfterSelect;
             textBox1.Multiline = true;
             textBox1.ScrollBars = ScrollBars.Vertical;
             textBox1.WordWrap = true;
+            treeView1.Visible = false;
+            textBox1.Visible = false;
+            listBox1.Visible = false;
 
             this.Resize += (s, args) => ArrangeLayout();
+            UpdateProtocolPreview(force: true);
             ArrangeLayout();
 
             await webView21.EnsureCoreWebView2Async(null);
@@ -150,10 +191,7 @@ namespace CoreWebView2
             reqReceiver.DevToolsProtocolEventReceived += (s, args) =>
             {
                 string reqJson = args.ParameterObjectAsJson;
-                if (reqJson.Contains("GAME_ACTION_V3"))
-                {
-                    ProcessNakamaPostRequest(reqJson);
-                }
+                if (reqJson.Contains("GAME_ACTION_V3")) ProcessNakamaPostRequest(reqJson);
             };
 
             wsReceiver.DevToolsProtocolEventReceived += (s, args) =>
@@ -170,6 +208,104 @@ namespace CoreWebView2
             webView21.CoreWebView2.Navigate("https://catanuniverse.com/game/");
         }
 
+        private void InitCockpitControls()
+        {
+            _lblStatus = new Label
+            {
+                AutoSize = false,
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(40, 40, 40),
+                Text = "Seed: - | RÄUB: - | Wurf: -"
+            };
+            this.Controls.Add(_lblStatus);
+
+            _chkEdit = new CheckBox
+            {
+                Text = "Edit",
+                Checked = false,
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.5f)
+            };
+            _chkEdit.CheckedChanged += (s, e) =>
+            {
+                if (_txtProtocol is not null)
+                {
+                    _txtProtocol.ReadOnly = !_chkEdit.Checked;
+                    _txtProtocol.BackColor = _chkEdit.Checked ? Color.White : Color.FromArgb(248, 249, 250);
+                }
+                if (_chkEdit.Checked && _chkAutoSync is not null) _chkAutoSync.Checked = false;
+            };
+            this.Controls.Add(_chkEdit);
+
+            _chkAutoSync = new CheckBox
+            {
+                Text = "Auto-Sync",
+                Checked = true,
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.5f)
+            };
+            this.Controls.Add(_chkAutoSync);
+
+            _txtProtocol = new TextBox
+            {
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Both,
+                WordWrap = false,
+                AcceptsReturn = true,
+                AcceptsTab = true,
+                Font = new Font("Consolas", 8.75f),
+                BackColor = Color.FromArgb(248, 249, 250)
+            };
+            this.Controls.Add(_txtProtocol);
+
+            _btnCopyProtocol = new Button { Text = "Protokoll kopieren", Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), Cursor = Cursors.Hand };
+            _btnCopyProtocol.Click += (s, e) =>
+            {
+                if (!string.IsNullOrEmpty(_txtProtocol.Text))
+                {
+                    Clipboard.SetText(_txtProtocol.Text);
+                    ShowTemporaryButtonText(_btnCopyProtocol, "Protokoll kopiert");
+                }
+            };
+            this.Controls.Add(_btnCopyProtocol);
+
+            _btnCopyDump = new Button { Text = "Action-Dump (0)", Font = new Font("Segoe UI", 8.5f), Cursor = Cursors.Hand };
+            _btnCopyDump.Click += (s, e) =>
+            {
+                string dumpText = _actionDump.Length > 0 ? _actionDump.ToString() : "// Noch keine Live-Actions.";
+                Clipboard.SetText(dumpText);
+                ShowTemporaryButtonText(_btnCopyDump, "Dump kopiert");
+            };
+            this.Controls.Add(_btnCopyDump);
+
+            _btnRefreshProtocol = new Button { Text = "Neu generieren", Font = new Font("Segoe UI", 8.5f), Cursor = Cursors.Hand };
+            _btnRefreshProtocol.Click += (s, e) =>
+            {
+                _chkEdit.Checked = false;
+                _chkAutoSync.Checked = true;
+                UpdateProtocolPreview(force: true);
+            };
+            this.Controls.Add(_btnRefreshProtocol);
+        }
+
+        private void ShowTemporaryButtonText(Button btn, string tempText)
+        {
+            if (btn is null || btn.IsDisposed) return;
+            string oldText = btn.Text;
+            btn.Text = tempText;
+            var t = new System.Windows.Forms.Timer { Interval = 1400 };
+            t.Tick += (s, e) =>
+            {
+                t.Stop();
+                t.Dispose();
+                if (btn.IsDisposed) return;
+                if (btn == _btnCopyDump) _btnCopyDump.Text = $"Action-Dump ({_actionDumpCount})";
+                else btn.Text = oldText;
+            };
+            t.Start();
+        }
+
         private void ArrangeLayout()
         {
             if (this.WindowState == FormWindowState.Minimized) return;
@@ -181,16 +317,11 @@ namespace CoreWebView2
             int pad = 6;
             int clockH = 26;
 
-            // Links: WebView2 (58 % Breite, volle Höhe bis über die Uhr)
-            // Links: WebView2 auf 65 % Breite vergrößern
             int webW = (int)(w * 0.65);
             int webH = h - clockH - pad;
             webView21.Bounds = new Rectangle(0, 0, webW, webH);
 
-            if (_lblClock is not null)
-            {
-                _lblClock.Location = new Point(pad, webH + 3);
-            }
+            if (_lblClock is not null) _lblClock.Location = new Point(pad, webH + 3);
             if (_btnZoomOut is not null && _lblZoom is not null && _btnZoomIn is not null)
             {
                 int zx = pad + 100;
@@ -200,41 +331,709 @@ namespace CoreWebView2
                 _btnZoomIn.Location = new Point(zx + 78, zy);
             }
 
-            // Rechts oben: Emulations-View (56 % Höhe)
             int rightX = webW + pad;
             int rightW = w - rightX - pad;
-            int boardH = (int)(h * 0.56);
+            int boardH = Math.Max(200, (int)(h * 0.45));
 
-            if (_boardView != null)
-            {
-                _boardView.Bounds = new Rectangle(rightX, pad, rightW, boardH);
-            }
+            if (_boardView != null) _boardView.Bounds = new Rectangle(rightX, pad, rightW, boardH);
 
-            // Rechts unten: TreeView links, Detail-TextBox + Raw-ListBox rechts
+            treeView1.Visible = false;
+            textBox1.Visible = false;
+            listBox1.Visible = false;
+
             int bottomY = boardH + pad * 2;
             int bottomH = h - bottomY - pad;
-            if (bottomH > 40 && rightW > 100)
+            if (bottomH > 80 && rightW > 180 && _lblStatus is not null && _chkAutoSync is not null && _chkEdit is not null && _txtProtocol is not null)
             {
-                int treeW = (int)(rightW * 0.46);
-                treeView1.Bounds = new Rectangle(rightX, bottomY, treeW, bottomH);
+                int statusH = 20;
+                int btnRowH = 28;
 
-                int detailX = rightX + treeW + pad;
-                int detailW = rightW - treeW - pad;
-                int textH = (int)(bottomH * 0.70);
-                int listY = bottomY + textH + pad;
-                int listH = bottomH - textH - pad;
+                _chkAutoSync.Location = new Point(rightX + rightW - _chkAutoSync.Width, bottomY);
+                _chkEdit.Location = new Point(_chkAutoSync.Left - _chkEdit.Width - 8, bottomY);
+                _lblStatus.Bounds = new Rectangle(rightX, bottomY + 1, Math.Max(80, _chkEdit.Left - rightX - 6), statusH);
 
-                textBox1.Bounds = new Rectangle(detailX, bottomY, detailW, textH);
-                listBox1.Bounds = new Rectangle(detailX, listY, detailW, Math.Max(30, listH));
+                int txtY = bottomY + statusH + 4;
+                int txtH = Math.Max(60, h - txtY - btnRowH - pad * 2);
+                _txtProtocol.Bounds = new Rectangle(rightX, txtY, rightW, txtH);
+
+                int btnY = _txtProtocol.Bottom + pad;
+                int gap = 6;
+                int btnW1 = Math.Min(150, (rightW - gap * 2) / 3 + 15);
+                int btnW2 = Math.Min(155, (rightW - gap * 2) / 3 + 15);
+                int btnW3 = Math.Max(85, rightW - btnW1 - btnW2 - gap * 2);
+
+                _btnCopyProtocol.SetBounds(rightX, btnY, btnW1, btnRowH);
+                _btnCopyDump.SetBounds(_btnCopyProtocol.Right + gap, btnY, btnW2, btnRowH);
+                _btnRefreshProtocol.SetBounds(_btnCopyDump.Right + gap, btnY, btnW3, btnRowH);
             }
+        }
+
+        private void ResetMatchState(bool keepNames)
+        {
+            var oldNames = keepNames ? _players.ToDictionary(kv => kv.Key, kv => kv.Value.Name) : new Dictionary<int, string>();
+
+            _players.Clear();
+            int count = oldNames.Count >= 3 ? oldNames.Count : 4;
+            for (int i = 0; i < count; i++)
+            {
+                _players[i] = new PlayerTrack
+                {
+                    Index = i,
+                    Name = oldNames.TryGetValue(i, out var n) && !string.IsNullOrWhiteSpace(n) ? n : $"Sp.{i}"
+                };
+            }
+
+            _buildingRecords.Clear();
+            _processedActionKeys.Clear();
+            _boardView?.Buildings.Clear();
+            _boardView?.Roads.Clear();
+
+            if (!keepNames) _myPlayerIndex = -1;
+            _activePlayerIndex = -1;
+            _longestRoadHolder = -1;
+            _longestRoadBest = 4;
+            _largestArmyHolder = -1;
+            _largestArmyBest = 2;
+            _lastDiceText = "-";
+            _activeTradeOffer = "";
+        }
+
+        private PlayerTrack GetOrCreatePlayer(int playerId)
+        {
+            if (playerId < 0) playerId = 0;
+            if (!_players.TryGetValue(playerId, out var p))
+            {
+                p = new PlayerTrack { Index = playerId, Name = $"Sp.{playerId}" };
+                _players[playerId] = p;
+            }
+            return p;
+        }
+
+        private static int ParseColorString(string colorId) => colorId switch
+        {
+            "COLOR_PLAYER_RED" => 0,
+            "COLOR_PLAYER_BLUE" => 1,
+            "COLOR_PLAYER_YELLOW" => 2,
+            "COLOR_PLAYER_ORANGE" => 2,
+            "COLOR_PLAYER_PINK" => 3,
+            "COLOR_PLAYER_WHITE" => 3,
+            "COLOR_PLAYER_BROWN" => 4,
+            "COLOR_PLAYER_GREEN" => 5,
+            _ => -1
+        };
+
+        private void TryParseMatchFoundColors(JsonElement root)
+        {
+            try
+            {
+                if (!root.TryGetProperty("participants", out var partEl) || partEl.ValueKind != JsonValueKind.Array) return;
+
+                _pendingColorPrefs.Clear();
+                foreach (var p in partEl.EnumerateArray())
+                {
+                    string name = p.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? "") : "";
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+
+                    int prefCol = -1;
+                    int altCol = -1;
+                    if (p.TryGetProperty("scriptData", out var sd))
+                    {
+                        if (sd.TryGetProperty("playercolor", out var pc) && pc.ValueKind == JsonValueKind.Number)
+                            altCol = pc.GetInt32();
+
+                        if (sd.TryGetProperty("equipmentItems", out var eq) &&
+                            eq.TryGetProperty("BoardPieces", out var bp) &&
+                            bp.TryGetProperty("colorId", out var cid))
+                        {
+                            prefCol = ParseColorString(cid.GetString() ?? "");
+                        }
+                    }
+                    _pendingColorPrefs[name] = (prefCol, altCol);
+                }
+            }
+            catch { }
+        }
+
+        private void TryParseChallengePlayers(JsonElement root)
+        {
+            try
+            {
+                if (!root.TryGetProperty("challenge", out var chal)) return;
+                if (!chal.TryGetProperty("accepted", out var accepted) || accepted.ValueKind != JsonValueKind.Array) return;
+
+                var names = new List<string>();
+                foreach (var item in accepted.EnumerateArray())
+                {
+                    if (item.TryGetProperty("name", out var nameEl))
+                    {
+                        string n = nameEl.GetString() ?? "";
+                        if (!string.IsNullOrWhiteSpace(n)) names.Add(n);
+                    }
+                }
+
+                if (names.Count >= 3)
+                {
+                    this.BeginInvoke((Action)(() =>
+                    {
+                        var usedColors = new HashSet<int>();
+                        for (int i = 0; i < names.Count; i++)
+                        {
+                            var p = GetOrCreatePlayer(i);
+                            p.Name = names[i];
+
+                            if (names[i].Equals("sommerbreze", StringComparison.OrdinalIgnoreCase) ||
+                                names[i].Equals("Led Zeppelin 1965", StringComparison.OrdinalIgnoreCase))
+                            {
+                                _myPlayerIndex = i;
+                            }
+                        }
+
+                        var assigned = new int[names.Count];
+                        Array.Fill(assigned, -1);
+
+                        var prefCounts = new Dictionary<int, int>();
+                        for (int i = 0; i < names.Count; i++)
+                        {
+                            if (_pendingColorPrefs.TryGetValue(names[i], out var pref) && pref.prefColor >= 0)
+                            {
+                                prefCounts[pref.prefColor] = prefCounts.GetValueOrDefault(pref.prefColor) + 1;
+                            }
+                        }
+                        for (int i = 0; i < names.Count; i++)
+                        {
+                            if (_pendingColorPrefs.TryGetValue(names[i], out var pref) && pref.prefColor >= 0 &&
+                                prefCounts.GetValueOrDefault(pref.prefColor) == 1)
+                            {
+                                assigned[i] = pref.prefColor;
+                                usedColors.Add(pref.prefColor);
+                            }
+                        }
+
+                        for (int i = 0; i < names.Count; i++)
+                        {
+                            if (assigned[i] >= 0) continue;
+                            if (_pendingColorPrefs.TryGetValue(names[i], out var pref))
+                            {
+                                if (pref.prefColor >= 0 && !usedColors.Contains(pref.prefColor))
+                                {
+                                    assigned[i] = pref.prefColor;
+                                    usedColors.Add(pref.prefColor);
+                                }
+                                else if (pref.altColor >= 0 && pref.altColor <= 5 && !usedColors.Contains(pref.altColor))
+                                {
+                                    assigned[i] = pref.altColor;
+                                    usedColors.Add(pref.altColor);
+                                }
+                            }
+                        }
+
+                        int[] fallbackOrder = { 0, 4, 1, 5, 2, 3 };
+                        for (int i = 0; i < names.Count; i++)
+                        {
+                            if (assigned[i] >= 0) continue;
+                            if (i == _myPlayerIndex && !usedColors.Contains(4))
+                            {
+                                assigned[i] = 4;
+                                usedColors.Add(4);
+                                continue;
+                            }
+                            foreach (int c in fallbackOrder)
+                            {
+                                if (!usedColors.Contains(c))
+                                {
+                                    assigned[i] = c;
+                                    usedColors.Add(c);
+                                    break;
+                                }
+                            }
+                        }
+
+                        for (int i = 0; i < names.Count; i++)
+                        {
+                            if (assigned[i] >= 0) CatanBoardControl.PlayerColorMap[i] = assigned[i];
+                        }
+
+                        foreach (var extraKey in _players.Keys.Where(k => k >= names.Count).ToList())
+                        {
+                            _players.Remove(extraKey);
+                        }
+                        _boardView?.Invalidate();
+                        AppendActionDumpLine($"[PLAYERS] {string.Join(", ", names.Select((n, idx) => $"{idx}={n}({CatanBoardControl.GetPlayerColorName(idx)})"))}");
+                        UpdateProtocolPreview(force: false);
+                    }));
+                }
+            }
+            catch { }
+        }
+
+        private void TryParseLiveTradeOffer(JsonElement dataElem)
+        {
+            try
+            {
+                JsonElement tradeObj = dataElem;
+                if (dataElem.TryGetProperty("trade", out var trObj)) tradeObj = trObj;
+
+                if (!tradeObj.TryGetProperty("give", out var giveEl) || !tradeObj.TryGetProperty("want", out var wantEl)) return;
+
+                int owner = -1;
+                if (dataElem.TryGetProperty("turntimer_playerIdx", out var ttOwner)) owner = ttOwner.GetInt32();
+                else if (dataElem.TryGetProperty("actionOwnerId", out var ow)) owner = ow.GetInt32();
+
+                string FormatTradeMap(JsonElement el)
+                {
+                    if (el.ValueKind != JsonValueKind.Object) return "-";
+                    var items = new List<string>();
+                    foreach (var prop in el.EnumerateObject())
+                    {
+                        int v = prop.Value.GetInt32();
+                        if (v > 0) items.Add($"{v} {TranslateTradeResName(prop.Name)}");
+                    }
+                    return items.Count > 0 ? string.Join("+", items) : "-";
+                }
+
+                string giveStr = FormatTradeMap(giveEl);
+                string wantStr = FormatTradeMap(wantEl);
+                this.BeginInvoke((Action)(() =>
+                {
+                    string who = owner >= 0 ? GetShortPlayerLabel(owner) : "?";
+                    _activeTradeOffer = $"{who} bietet {giveStr} für {wantStr}";
+                    UpdateProtocolPreview(force: false);
+                }));
+            }
+            catch { }
+        }
+
+        private static string TranslateTradeResName(string apiName) => apiName switch
+        {
+            "Lumber" => "Holz",
+            "Brick" => "Lehm",
+            "Wool" => "Schaf",
+            "Grain" => "Weiz",
+            "Ore" => "Erz",
+            _ => apiName
+        };
+
+        private static int TerrainToResIndex(string terrainType) => terrainType switch
+        {
+            "Wood" => 0,
+            "Clay" => 1,
+            "Brick" => 1,
+            "Sheep" => 2,
+            "Wheat" => 3,
+            "Ore" => 4,
+            _ => -1
+        };
+
+        private void AddResource(PlayerTrack p, int resIdx, int count)
+        {
+            if (resIdx < 0 || resIdx > 4 || count <= 0) return;
+            p.Res[resIdx] += count;
+            p.TotalCards += count;
+        }
+
+        private void SpendResource(PlayerTrack p, int resIdx, int count)
+        {
+            if (resIdx < 0 || resIdx > 4 || count <= 0) return;
+            p.TotalCards = Math.Max(0, p.TotalCards - count);
+            if (p.Res[resIdx] >= count)
+            {
+                p.Res[resIdx] -= count;
+            }
+            else
+            {
+                int deficit = count - p.Res[resIdx];
+                p.Res[resIdx] = 0;
+                p.UnknownGained = Math.Max(0, p.UnknownGained - deficit);
+            }
+        }
+
+        private void DistributeDiceIncome(int rollSum)
+        {
+            if (rollSum == 7 || _boardView?.Tiles is null) return;
+
+            var activeTiles = _boardView.Tiles.Where(t => t.DiceNumber == rollSum && !t.HasRobber).ToList();
+            if (activeTiles.Count == 0) return;
+
+            foreach (var tile in activeTiles)
+            {
+                int resIdx = TerrainToResIndex(tile.TerrainType);
+                if (resIdx < 0) continue;
+
+                foreach (var rec in _buildingRecords)
+                {
+                    if (rec.Hexes.Any(h => h.x == tile.X && h.y == tile.Y))
+                    {
+                        var p = GetOrCreatePlayer(rec.Visual.PlayerId);
+                        int amount = rec.Visual.IsCity ? 2 : 1;
+                        AddResource(p, resIdx, amount);
+                    }
+                }
+            }
+        }
+
+        private void RecalculateLongestRoads()
+        {
+            if (_boardView is null) return;
+
+            foreach (var p in _players.Values) p.LongestRoadLen = ComputePlayerLongestRoad(p.Index);
+
+            if (_longestRoadHolder >= 0 && _players.TryGetValue(_longestRoadHolder, out var curHolder))
+            {
+                _longestRoadBest = Math.Max(4, curHolder.LongestRoadLen);
+                if (curHolder.LongestRoadLen < 5)
+                {
+                    _longestRoadHolder = -1;
+                    _longestRoadBest = 4;
+                }
+            }
+
+            int maxLen = _players.Values.Count > 0 ? _players.Values.Max(p => p.LongestRoadLen) : 0;
+            if (maxLen >= 5 && maxLen > _longestRoadBest)
+            {
+                var leaders = _players.Values.Where(p => p.LongestRoadLen == maxLen).ToList();
+                if (leaders.Count == 1)
+                {
+                    _longestRoadHolder = leaders[0].Index;
+                    _longestRoadBest = maxLen;
+                }
+            }
+        }
+
+        private int ComputePlayerLongestRoad(int playerId)
+        {
+            var myRoads = _boardView.Roads.Where(r => r.PlayerId == playerId).ToList();
+            if (myRoads.Count == 0) return 0;
+
+            var opponentVertices = new HashSet<string>(
+                _boardView.Buildings.Where(b => b.PlayerId != playerId && !string.IsNullOrEmpty(b.VertexKey)).Select(b => b.VertexKey));
+
+            var adj = new Dictionary<string, List<(string to, int edgeIdx)>>();
+            for (int i = 0; i < myRoads.Count; i++)
+            {
+                string v1 = myRoads[i].VertexKey1;
+                string v2 = myRoads[i].VertexKey2;
+                if (string.IsNullOrEmpty(v1) || string.IsNullOrEmpty(v2)) continue;
+
+                if (!adj.TryGetValue(v1, out var l1)) { l1 = new List<(string, int)>(); adj[v1] = l1; }
+                if (!adj.TryGetValue(v2, out var l2)) { l2 = new List<(string, int)>(); adj[v2] = l2; }
+                l1.Add((v2, i));
+                l2.Add((v1, i));
+            }
+
+            bool[] used = new bool[myRoads.Count];
+            int best = 0;
+
+            int Dfs(string node)
+            {
+                int localBest = 0;
+                if (!adj.TryGetValue(node, out var edges)) return 0;
+
+                foreach (var (next, eIdx) in edges)
+                {
+                    if (used[eIdx]) continue;
+                    used[eIdx] = true;
+                    int len = 1 + (opponentVertices.Contains(next) ? 0 : Dfs(next));
+                    if (len > localBest) localBest = len;
+                    used[eIdx] = false;
+                }
+                return localBest;
+            }
+
+            foreach (var startVertex in adj.Keys)
+            {
+                int len = Dfs(startVertex);
+                if (len > best) best = len;
+            }
+            return best;
+        }
+
+        private int GetVisibleVictoryPoints(PlayerTrack p)
+        {
+            int sp = p.SettlementsCount + p.CitiesCount * 2;
+            if (_longestRoadHolder == p.Index) sp += 2;
+            if (_largestArmyHolder == p.Index) sp += 2;
+            return sp;
+        }
+
+        private string GetShortPlayerLabel(int playerId)
+        {
+            string col = CatanBoardControl.GetPlayerColorName(playerId);
+            if (playerId == _myPlayerIndex) return $"ICH({col})";
+            if (_players.TryGetValue(playerId, out var p) && !string.IsNullOrWhiteSpace(p.Name) && p.Name != $"Sp.{playerId}")
+            {
+                string shortName = p.Name.Length > 10 ? p.Name.Substring(0, 10) : p.Name;
+                return $"{col}/{shortName}";
+            }
+            return col;
+        }
+
+        private void AppendActionDumpLine(string line)
+        {
+            if (_actionDumpCount >= 800) return;
+
+            Action update = () =>
+            {
+                if (_actionDumpCount >= 800) return;
+                _actionDumpCount++;
+                _actionDump.AppendLine($"[{DateTime.Now:HH:mm:ss}] {line}");
+                if (_btnCopyDump is not null && !_btnCopyDump.IsDisposed && !_btnCopyDump.Text.StartsWith("Dump"))
+                {
+                    _btnCopyDump.Text = $"Action-Dump ({_actionDumpCount})";
+                }
+            };
+
+            if (this.InvokeRequired) this.BeginInvoke(update);
+            else update();
+        }
+
+        private void UpdateProtocolPreview(bool force)
+        {
+            if (_txtProtocol is null || _txtProtocol.IsDisposed) return;
+
+            string robberText = GetRobberProtocolCoord();
+            if (_lblStatus is not null && !_lblStatus.IsDisposed)
+            {
+                _lblStatus.Text = $"Seed: {(_currentSeed == 0 ? "-" : _currentSeed.ToString())} | RÄUB: {robberText} | Wurf: {_lastDiceText} | {_lastActionHint}";
+            }
+
+            if (!force && _chkAutoSync is not null && !_chkAutoSync.Checked) return;
+
+            _isUpdatingProtocolText = true;
+            try { _txtProtocol.Text = BuildProtocolText(robberText); }
+            finally { _isUpdatingProtocolText = false; }
+        }
+
+        private string GetRobberProtocolCoord()
+        {
+            if (_boardView?.Tiles is null) return "T(3-3)";
+            var rTile = _boardView.Tiles.FirstOrDefault(t => t.HasRobber)
+                ?? _boardView.Tiles.FirstOrDefault(t => t.TerrainType == "Desert");
+
+            if (rTile != null && CatanBoardControl.TryMapAxialToRowCol(rTile.X, rTile.Y, out int row, out int col))
+            {
+                return $"T({row}-{col})";
+            }
+            return "T(3-3)";
+        }
+
+        private string BuildProtocolText(string robberCoord)
+        {
+            var sb = new StringBuilder();
+            var orderedPlayers = _players.Values.OrderBy(p => p.Index).ToList();
+
+            int maxRoadAny = orderedPlayers.Count > 0 ? orderedPlayers.Max(p => p.LongestRoadLen) : 0;
+            int maxKnightAny = orderedPlayers.Count > 0 ? orderedPlayers.Max(p => p.KnightsPlayed) : 0;
+
+            string ColHeader(PlayerTrack p)
+            {
+                string tag = p.Index == _myPlayerIndex
+                    ? $"ICH({CatanBoardControl.GetPlayerColorName(p.Index)})"
+                    : CatanBoardControl.GetPlayerColorName(p.Index);
+                return tag.Length > 10 ? tag.Substring(0, 10) : tag;
+            }
+
+            string RankCell(PlayerTrack p)
+            {
+                int sp = GetVisibleVictoryPoints(p);
+                // Erweiterter Tie-Breaker: Zählt Spieler mit MEHR Punkten + Spieler mit GLEICHEN Punkten und niedrigerem Index
+                int rank = 1 + orderedPlayers.Count(o => {
+                    int oSp = GetVisibleVictoryPoints(o);
+                    if (oSp != sp) return oSp > sp;
+                    return o.Index < p.Index; // Wer zuerst dran war, kriegt bei Gleichstand den besseren Platz
+                });
+
+                if (rank == 1 && sp > 0) return $"**1.({sp})";
+                if (rank == 2 && sp > 0) return $"*2.({sp})";
+                return $"{rank}.({sp})";
+            }
+
+            string RoadCell(PlayerTrack p)
+            {
+                if (_longestRoadHolder == p.Index) return $"{p.LongestRoadLen} ***";
+                if (p.LongestRoadLen > 0 && p.LongestRoadLen == maxRoadAny) return $"{p.LongestRoadLen} *";
+                return $"{p.LongestRoadLen}";
+            }
+
+            string KnightCell(PlayerTrack p)
+            {
+                if (_largestArmyHolder == p.Index) return $"{p.KnightsPlayed} ***";
+                if (p.KnightsPlayed > 0 && p.KnightsPlayed == maxKnightAny) return $"{p.KnightsPlayed} *";
+                return $"{p.KnightsPlayed}";
+            }
+
+            const int colW = 11;
+            string FormatRow(string label, Func<PlayerTrack, string> cellFunc)
+            {
+                var line = new StringBuilder();
+                line.Append(label.PadRight(18));
+                foreach (var p in orderedPlayers) line.Append("| ").Append(cellFunc(p).PadRight(colW));
+                return line.ToString().TrimEnd();
+            }
+
+            sb.AppendLine("// ÜBERSICHT");
+            sb.AppendLine(FormatRow("Spieler", ColHeader));
+            sb.AppendLine(FormatRow("Platz", RankCell));
+            sb.AppendLine(FormatRow("Ressourc.a.Hand", p => p.HandUncertain ? $"{p.TotalCards}*" : $"{p.TotalCards}"));
+            sb.AppendLine(FormatRow("DevCards a.Hand", p => $"{p.DevCardsInHand}"));
+            sb.AppendLine(new string('-', 18) + string.Concat(orderedPlayers.Select(_ => "+" + new string('-', colW + 1))));
+            sb.AppendLine(FormatRow("Längste Straße", RoadCell));
+            sb.AppendLine(FormatRow("Gespielte Ritter", KnightCell));
+            sb.AppendLine();
+
+            sb.AppendLine("// BRETT");
+            for (int row = 1; row <= 5; row++)
+            {
+                int targetY = row - 3;
+                var rowTiles = _boardView.Tiles.Where(t => t.Y == targetY).OrderBy(t => t.X).ToList();
+                var parts = new List<string>();
+                foreach (var t in rowTiles)
+                {
+                    if (CatanBoardControl.TryMapAxialToRowCol(t.X, t.Y, out int r, out int c))
+                    {
+                        string resName = CatanBoardControl.ToProtocolResource(t.TerrainType);
+                        if (t.TerrainType == "Desert") parts.Add($"T({r}-{c} {resName})");
+                        else parts.Add($"T({r}-{c} {resName}-{t.DiceNumber})");
+                    }
+                }
+                sb.AppendLine($"R{row}: {string.Join(" ", parts)}");
+            }
+
+            int cWood = _boardView.Tiles.Count(t => t.TerrainType == "Wood");
+            int cSheep = _boardView.Tiles.Count(t => t.TerrainType == "Sheep");
+            int cWheat = _boardView.Tiles.Count(t => t.TerrainType == "Wheat");
+            int cClay = _boardView.Tiles.Count(t => t.TerrainType == "Clay");
+            int cOre = _boardView.Tiles.Count(t => t.TerrainType == "Ore");
+            int cDesert = _boardView.Tiles.Count(t => t.TerrainType == "Desert");
+            bool checksumOk = (cWood == 4 && cSheep == 4 && cWheat == 4 && cClay == 3 && cOre == 3 && cDesert == 1);
+            sb.AppendLine($"// PRÜFSUMME: {(checksumOk ? "OK" : "ABWEICHUNG")} (Holz:{cWood} Schaf:{cSheep} Weiz:{cWheat} Lehm:{cClay} Erz:{cOre} Wüst:{cDesert})");
+            sb.AppendLine();
+
+            sb.AppendLine("// HÄFEN");
+            if (_currentHarbors.Count > 0)
+                sb.AppendLine(string.Join("\n", _currentHarbors));
+            else
+                sb.AppendLine("HAF: ?");
+            sb.AppendLine();
+
+            sb.AppendLine("// SPIELER");
+            foreach (var p in orderedPlayers)
+            {
+                string role = p.Index == _myPlayerIndex ? "ICH" : "GEG";
+                string col = CatanBoardControl.GetPlayerColorName(p.Index);
+                int sp = GetVisibleVictoryPoints(p);
+                string handDetail = FormatHandBreakdown(p);
+
+                if (p.Index == _myPlayerIndex)
+                {
+                    string devDetail = p.OwnDevCards.Count > 0 ? string.Join(", ", p.OwnDevCards) + ", " : "";
+                    sb.AppendLine($"SPLR: {role} {col} [{p.Name}] (Pos {p.Index + 1}, {sp} SP) | Hand: {p.TotalCards} ({handDetail}) | Entw: {p.DevCardsInHand} ({devDetail}Ritter: {p.KnightsPlayed})");
+                }
+                else
+                {
+                    sb.AppendLine($"SPLR: {role} {col} [{p.Name}] (Pos {p.Index + 1}, {sp} SP) | Hand: {p.TotalCards} ({handDetail}) | Entw: {p.DevCardsInHand} (Ritter: {p.KnightsPlayed})");
+                }
+            }
+            sb.AppendLine();
+
+            sb.AppendLine("// STAND");
+            sb.AppendLine($"RÄUB: {robberCoord}");
+            foreach (var p in orderedPlayers)
+            {
+                string col = CatanBoardControl.GetPlayerColorName(p.Index);
+                var sieds = _boardView.Buildings.Where(b => b.PlayerId == p.Index && !b.IsCity).Select(b => b.ProtocolLabel).ToList();
+                var stdts = _boardView.Buildings.Where(b => b.PlayerId == p.Index && b.IsCity).Select(b => b.ProtocolLabel).ToList();
+                var strs = _boardView.Roads.Where(r => r.PlayerId == p.Index).Select(r => r.ProtocolLabel).ToList();
+
+                if (sieds.Count > 0) sb.AppendLine($"SIED: {col} {string.Join(", ", sieds)}");
+                if (stdts.Count > 0) sb.AppendLine($"STDT: {col} {string.Join(", ", stdts)}");
+                if (strs.Count > 0) sb.AppendLine($"STR:  {col} {string.Join(", ", strs)}");
+            }
+            sb.AppendLine();
+
+            sb.AppendLine($"// STATUS [{DateTime.Now:HH:mm:ss}]");
+            string activeLabel = _activePlayerIndex >= 0 ? GetShortPlayerLabel(_activePlayerIndex) : "?";
+            sb.AppendLine($"AM-ZUG: {activeLabel} -> {_lastActionHint} (Letzter Wurf: {_lastDiceText})");
+            if (!string.IsNullOrEmpty(_activeTradeOffer)) sb.AppendLine($"HANDEL: {_activeTradeOffer}");
+
+            sb.AppendLine("// STATISTIK (ERTRAG / WURF)");
+            sb.AppendLine(CalculateIncomeStats());
+            sb.AppendLine();
+            sb.AppendLine("// STATISTIK (ERTRAG / WURF)");
+            sb.AppendLine(CalculateIncomeStats());
+            sb.AppendLine();
+
+            return sb.ToString();
+        }
+
+        // Füge diese Methode unten in Form1.cs ein:
+        private string CalculateIncomeStats()
+        {
+            if (_boardView?.Tiles == null || _boardView.Tiles.Count == 0) return "Kein Brett";
+
+            double[] diceProb = { 0, 0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0 };
+            var stats = new Dictionary<int, double>();
+
+            foreach (var tile in _boardView.Tiles)
+            {
+                if (tile.DiceNumber <= 0 || tile.HasRobber) continue;
+                double weight = diceProb[tile.DiceNumber];
+                int resIdx = TerrainToResIndex(tile.TerrainType);
+                if (resIdx < 0) continue;
+
+                foreach (var rec in _buildingRecords)
+                {
+                    if (rec.Hexes.Any(h => h.x == tile.X && h.y == tile.Y))
+                    {
+                        int pId = rec.Visual.PlayerId;
+                        double income = rec.Visual.IsCity ? 2.0 * weight : 1.0 * weight;
+                        stats[pId] = stats.GetValueOrDefault(pId) + income;
+                    }
+                }
+            }
+
+            var parts = new List<string>();
+            foreach (var kv in stats.OrderBy(x => x.Key))
+            {
+                parts.Add($"{GetShortPlayerLabel(kv.Key)}: {Math.Round(kv.Value / 36.0 * 100, 1)}%");
+            }
+
+            return parts.Count > 0 ? string.Join(" | ", parts) : "Keine Erträge";
+        }
+        private static string FormatHandBreakdown(PlayerTrack p)
+        {
+            var parts = new List<string>();
+            int knownSum = 0;
+            for (int i = 0; i < 5; i++)
+            {
+                if (p.Res[i] > 0)
+                {
+                    parts.Add($"{p.Res[i]} {ResNames[i]}");
+                    knownSum += p.Res[i];
+                }
+            }
+
+            int diff = p.TotalCards - knownSum;
+            if (diff > 0) parts.Add($"{diff}?");
+            else if (diff < 0 || p.HandUncertain) parts.Add("~unsicher");
+
+            return parts.Count > 0 ? string.Join(", ", parts) : "-";
+        }
+
+        private static int ReadInt32BE(byte[] b, int offset) => (b[offset] << 24) | (b[offset + 1] << 16) | (b[offset + 2] << 8) | b[offset + 3];
+
+        private static int TryExtractStepNumber(byte[] bytes)
+        {
+            int start = Math.Max(0, bytes.Length - 24);
+            for (int i = bytes.Length - 7; i >= start; i--)
+            {
+                if (bytes[i] == 0x08 && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x17) return ReadInt32BE(bytes, i + 3);
+            }
+            return -1;
         }
 
         private static bool TryExtractRobberMove(byte[] bytes, out int targetX, out int targetY)
         {
-            targetX = 0;
-            targetY = 0;
-
-            // Signatur: SelectedPosition (Feld 2) -> posType == 0 (Face) -> asFacePos (Feld 2) -> X, Y
+            targetX = 0; targetY = 0;
             for (int i = 0; i <= bytes.Length - 30; i++)
             {
                 if (bytes[i] == 0x0C && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x02 &&
@@ -246,14 +1045,201 @@ namespace CoreWebView2
                     if (bytes[xOffset] == 0x08 && bytes[xOffset + 1] == 0x00 && bytes[xOffset + 2] == 0x01 &&
                         bytes[xOffset + 7] == 0x08 && bytes[xOffset + 8] == 0x00 && bytes[xOffset + 9] == 0x02)
                     {
-                        targetX = (bytes[xOffset + 3] << 24) | (bytes[xOffset + 4] << 16) | (bytes[xOffset + 5] << 8) | bytes[xOffset + 6];
-                        targetY = (bytes[xOffset + 10] << 24) | (bytes[xOffset + 11] << 16) | (bytes[xOffset + 12] << 8) | bytes[xOffset + 13];
+                        targetX = ReadInt32BE(bytes, xOffset + 3);
+                        targetY = ReadInt32BE(bytes, xOffset + 10);
                         return true;
                     }
                 }
             }
-
             return false;
+        }
+
+        private static bool TryExtractVertexPosition(byte[] bytes, out (int x, int y) h1, out (int x, int y) h2, out (int x, int y) h3)
+        {
+            h1 = default; h2 = default; h3 = default;
+            var c = new List<(int x, int y)>();
+            for (int i = 0; i < bytes.Length - 15; i++)
+            {
+                if (bytes[i] == 0x08 && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x01 && bytes[i + 7] == 0x08 && bytes[i + 8] == 0x00 && bytes[i + 9] == 0x02)
+                {
+                    int x = ReadInt32BE(bytes, i + 3), y = ReadInt32BE(bytes, i + 10);
+                    if (Math.Abs(x) <= 5 && Math.Abs(y) <= 5) { c.Add((x, y)); i += 13; }
+                }
+            }
+            if (c.Count >= 3) { h1 = c[0]; h2 = c[1]; h3 = c[2]; return true; }
+            return false;
+        }
+
+        private static bool TryExtractEdgePosition(byte[] bytes, out (int x, int y) a, out (int x, int y) b)
+        {
+            a = default; b = default;
+            var c = new List<(int x, int y)>();
+            for (int i = 0; i < bytes.Length - 15; i++)
+            {
+                if (bytes[i] == 0x08 && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x01 && bytes[i + 7] == 0x08 && bytes[i + 8] == 0x00 && bytes[i + 9] == 0x02)
+                {
+                    int x = ReadInt32BE(bytes, i + 3), y = ReadInt32BE(bytes, i + 10);
+                    if (Math.Abs(x) <= 5 && Math.Abs(y) <= 5) { c.Add((x, y)); i += 13; }
+                }
+            }
+            if (c.Count >= 2) { a = c[0]; b = c[1]; return true; }
+            return false;
+        }
+
+        private static bool TryReadCoordSubStruct(byte[] bytes, int offset, byte fieldId, out (int x, int y) coord, out int nextOffset)
+        {
+            coord = default; nextOffset = offset;
+            if (offset + 18 > bytes.Length) return false;
+
+            if (bytes[offset] == 0x0C && bytes[offset + 1] == 0x00 && bytes[offset + 2] == fieldId &&
+                bytes[offset + 3] == 0x08 && bytes[offset + 4] == 0x00 && bytes[offset + 5] == 0x01 &&
+                bytes[offset + 10] == 0x08 && bytes[offset + 11] == 0x00 && bytes[offset + 12] == 0x02)
+            {
+                int x = ReadInt32BE(bytes, offset + 6);
+                int y = ReadInt32BE(bytes, offset + 13);
+                if (Math.Abs(x) <= 5 && Math.Abs(y) <= 5)
+                {
+                    coord = (x, y);
+                    nextOffset = offset + 17;
+                    if (nextOffset < bytes.Length && bytes[nextOffset] == 0x00) nextOffset++;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static List<(int resId, int count)> ExtractResourceEntries(byte[] bytes, int startIdx, int endIdx)
+        {
+            var result = new List<(int resId, int count)>();
+            int limit = Math.Min(endIdx, bytes.Length - 27);
+            for (int i = Math.Max(0, startIdx); i <= limit; i++)
+            {
+                if (bytes[i] == 0x08 && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x01 &&
+                    bytes[i + 3] == 0x00 && bytes[i + 4] == 0x00 && bytes[i + 5] == 0x00 && bytes[i + 6] == 0x03 &&
+                    bytes[i + 7] == 0x08 && bytes[i + 8] == 0x00 && bytes[i + 9] == 0x02)
+                {
+                    int cnt = ReadInt32BE(bytes, i + 10);
+                    int searchEnd = Math.Min(endIdx - 7, i + 32);
+                    for (int k = i + 14; k <= searchEnd; k++)
+                    {
+                        if (bytes[k] == 0x08 && bytes[k + 1] == 0x00 && bytes[k + 2] == 0xC8)
+                        {
+                            int resId = ReadInt32BE(bytes, k + 3);
+                            if (cnt > 0 && cnt <= 20 && resId >= 0 && resId <= 4)
+                            {
+                                result.Add((resId, cnt));
+                                i = k + 6;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            return result;
+        }
+
+        private static bool TryExtractTrade(byte[] bytes, out int playerA, out int playerB,
+            out List<(int resId, int count)> giveList, out List<(int resId, int count)> wantList)
+        {
+            playerA = -1; playerB = -1;
+            giveList = new List<(int, int)>();
+            wantList = new List<(int, int)>();
+
+            for (int i = 0; i <= bytes.Length - 24; i++)
+            {
+                if (bytes[i] == 0x0C && bytes[i + 1] == 0x07 && bytes[i + 2] == 0xD1 &&
+                    bytes[i + 3] == 0x08 && bytes[i + 4] == 0x00 && bytes[i + 5] == 0x01 &&
+                    bytes[i + 10] == 0x08 && bytes[i + 11] == 0x00 && bytes[i + 12] == 0x02)
+                {
+                    playerA = ReadInt32BE(bytes, i + 6);
+                    playerB = ReadInt32BE(bytes, i + 13);
+
+                    int offerIdx = -1;
+                    for (int j = i + 17; j <= bytes.Length - 3; j++)
+                    {
+                        if (bytes[j] == 0x0C && bytes[j + 1] == 0x00 && bytes[j + 2] == 0x03) { offerIdx = j + 3; break; }
+                    }
+                    if (offerIdx < 0) return false;
+
+                    int giveIdx = -1, wantIdx = -1;
+                    for (int j = offerIdx; j <= bytes.Length - 6; j++)
+                    {
+                        if (giveIdx < 0 && bytes[j] == 0x0C && bytes[j + 1] == 0x00 && bytes[j + 2] == 0x02 && bytes[j + 3] == 0x0F && bytes[j + 4] == 0x00 && bytes[j + 5] == 0x01)
+                            giveIdx = j;
+                        else if (giveIdx >= 0 && bytes[j] == 0x0C && bytes[j + 1] == 0x00 && bytes[j + 2] == 0x03 && bytes[j + 3] == 0x0F && bytes[j + 4] == 0x00 && bytes[j + 5] == 0x01)
+                        { wantIdx = j; break; }
+                    }
+
+                    if (giveIdx >= 0 && wantIdx > giveIdx)
+                    {
+                        giveList = ExtractResourceEntries(bytes, giveIdx, wantIdx);
+                        wantList = ExtractResourceEntries(bytes, wantIdx, bytes.Length);
+                        return giveList.Count > 0 || wantList.Count > 0;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static bool TryExtractRobVictim(byte[] bytes, out int victimId)
+        {
+            victimId = -1;
+            for (int i = 0; i <= bytes.Length - 18; i++)
+            {
+                if (bytes[i] == 0x0C && bytes[i + 1] == 0x03 && bytes[i + 2] == 0xF1 &&
+                    bytes[i + 3] == 0x0F && bytes[i + 4] == 0x00 && bytes[i + 5] == 0x01 && bytes[i + 6] == 0x08)
+                {
+                    int cnt = ReadInt32BE(bytes, i + 7);
+                    int afterList = i + 11 + cnt * 4;
+                    if (cnt >= 0 && cnt <= 6 && afterList + 7 <= bytes.Length &&
+                        bytes[afterList] == 0x08 && bytes[afterList + 1] == 0x00 && bytes[afterList + 2] == 0x02)
+                    {
+                        victimId = ReadInt32BE(bytes, afterList + 3);
+                        return victimId >= 0 && victimId <= 5;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static int TryExtractDevCardType(byte[] bytes, byte structHi, byte structLo)
+        {
+            for (int i = 0; i <= bytes.Length - 16; i++)
+            {
+                if (bytes[i] == 0x0C && bytes[i + 1] == structHi && bytes[i + 2] == structLo)
+                {
+                    int limit = Math.Min(bytes.Length - 7, i + 25);
+                    for (int j = i + 3; j <= limit; j++)
+                    {
+                        if (bytes[j] == 0x08 && bytes[j + 1] == 0x00 && bytes[j + 2] == 0x02) return ReadInt32BE(bytes, j + 3);
+                    }
+                }
+            }
+            return -1;
+        }
+
+        private static string DevCardTypeLabel(int devType) => devType switch
+        {
+            0 => "Ritter",
+            1 => "Straßenbau",
+            2 => "Erfindung",
+            3 => "Monopol",
+            4 => "Siegpunkt",
+            _ => $"Entw({devType})"
+        };
+
+        private static int TryExtractMonopolyResource(byte[] bytes)
+        {
+            for (int i = 0; i <= bytes.Length - 10; i++)
+            {
+                if (bytes[i] == 0x0C && bytes[i + 1] == 0x03 && bytes[i + 2] == 0xF2 &&
+                    bytes[i + 3] == 0x08 && bytes[i + 4] == 0x00 && bytes[i + 5] == 0x01)
+                {
+                    int resId = ReadInt32BE(bytes, i + 6);
+                    if (resId >= 0 && resId <= 4) return resId;
+                }
+            }
+            return -1;
         }
 
         private async void ProcessNakamaPostRequest(string cdpJson)
@@ -265,22 +1251,13 @@ namespace CoreWebView2
                 var requestElem = root.GetProperty("request");
 
                 string rawPostData = null;
-
-                if (requestElem.TryGetProperty("postData", out var postDataElem))
-                {
-                    rawPostData = postDataElem.GetString();
-                }
+                if (requestElem.TryGetProperty("postData", out var postDataElem)) rawPostData = postDataElem.GetString();
                 else if (root.TryGetProperty("requestId", out var reqIdElem))
                 {
                     string reqId = reqIdElem.GetString();
-                    string postResult = await webView21.CoreWebView2.CallDevToolsProtocolMethodAsync(
-                        "Network.getRequestPostData", $"{{\"requestId\":\"{reqId}\"}}");
-
+                    string postResult = await webView21.CoreWebView2.CallDevToolsProtocolMethodAsync("Network.getRequestPostData", $"{{\"requestId\":\"{reqId}\"}}");
                     using var postDoc = JsonDocument.Parse(postResult);
-                    if (postDoc.RootElement.TryGetProperty("postData", out var pData))
-                    {
-                        rawPostData = pData.GetString();
-                    }
+                    if (postDoc.RootElement.TryGetProperty("postData", out var pData)) rawPostData = pData.GetString();
                 }
 
                 if (string.IsNullOrEmpty(rawPostData)) return;
@@ -290,22 +1267,25 @@ namespace CoreWebView2
                 using var gameDoc = JsonDocument.Parse(innerJson);
                 var gameRoot = gameDoc.RootElement;
 
+                int myIdx = gameRoot.TryGetProperty("ACTION_OWNER_INDEX", out var p) ? p.GetInt32() : -1;
+                if (myIdx >= 0)
+                {
+                    this.BeginInvoke((Action)(() =>
+                    {
+                        if (_myPlayerIndex != myIdx) { _myPlayerIndex = myIdx; GetOrCreatePlayer(myIdx); UpdateProtocolPreview(force: false); }
+                    }));
+                }
+
                 string actionText = "Eigene Aktion";
                 if (gameRoot.TryGetProperty("GAME_ACTION_STATE", out var stElem))
                 {
                     string stateBase64 = stElem.GetString();
-                    if (TryDecodeGameAction(stateBase64, out string actionSummary))
-                    {
-                        actionText = actionSummary;
-                    }
+                    if (TryDecodeGameAction(stateBase64, out string actionSummary, myIdx, "OUT")) actionText = actionSummary;
                 }
 
-                int myIdx = gameRoot.TryGetProperty("ACTION_OWNER_INDEX", out var p) ? p.GetInt32() : -1;
                 string title = $"Sp. {myIdx} (Du): {actionText}";
-
                 var options = new JsonSerializerOptions { WriteIndented = true };
                 string prettyJson = JsonSerializer.Serialize(gameRoot, options);
-
                 LogToFile(title, prettyJson);
 
                 this.BeginInvoke((Action)(() =>
@@ -313,26 +1293,18 @@ namespace CoreWebView2
                     treeView1.BeginUpdate();
                     string groupName = "EIGENE_AKTIONEN";
                     TreeNode groupNode = null;
-                    foreach (TreeNode node in treeView1.Nodes)
-                    {
-                        if (node.Text.StartsWith(groupName)) { groupNode = node; break; }
-                    }
-
+                    foreach (TreeNode node in treeView1.Nodes) { if (node.Text.StartsWith(groupName)) { groupNode = node; break; } }
                     if (groupNode == null) groupNode = treeView1.Nodes.Add(groupName);
 
                     string timeStamp = DateTime.Now.ToString("HH:mm:ss");
                     TreeNode actionNode = groupNode.Nodes.Add($"[{timeStamp}] {title}");
                     actionNode.Tag = prettyJson;
-
                     groupNode.Text = $"{groupName} ({groupNode.Nodes.Count})";
                     groupNode.Expand();
                     treeView1.EndUpdate();
                 }));
             }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[[ProcessNakamaPostRequest]] {ex.Message}");
-            }
+            catch (Exception ex) { Debug.WriteLine($"[[ProcessNakamaPostRequest]] {ex.Message}"); }
         }
 
         private void ProcessIncomingData(string rawContent)
@@ -340,62 +1312,45 @@ namespace CoreWebView2
             if (TryExtractSeed(rawContent, out int gameSeed) && gameSeed != _currentSeed)
             {
                 _currentSeed = gameSeed;
+                GenerateHarbors(gameSeed);
+
+                AppendActionDumpLine($"[SEED-WS] {gameSeed}");
                 this.BeginInvoke((Action)(() =>
                 {
+                    ResetMatchState(keepNames: true);
                     _boardView.Tiles = CatanBoardGenerator.GenerateFromSeed(gameSeed);
                     _boardView.Invalidate();
+                    _lastActionHint = $"Neues Brett (Seed {gameSeed})";
+                    UpdateProtocolPreview(force: false);
                 }));
             }
 
             var (eventKey, prettyJson) = ParseMessage(rawContent);
-
             if (_blacklist.Contains(eventKey)) return;
 
             this.BeginInvoke((Action)(() =>
             {
                 treeView1.BeginUpdate();
-
                 TreeNode groupNode = null;
-                foreach (TreeNode node in treeView1.Nodes)
-                {
-                    if (node.Text.StartsWith(eventKey))
-                    {
-                        groupNode = node;
-                        break;
-                    }
-                }
-
-                if (groupNode == null)
-                {
-                    groupNode = treeView1.Nodes.Add(eventKey);
-                }
+                foreach (TreeNode node in treeView1.Nodes) { if (node.Text.StartsWith(eventKey)) { groupNode = node; break; } }
+                if (groupNode == null) groupNode = treeView1.Nodes.Add(eventKey);
 
                 string timeStamp = DateTime.Now.ToString("HH:mm:ss");
                 TreeNode childNode = groupNode.Nodes.Add(timeStamp);
                 childNode.Tag = prettyJson;
-
                 groupNode.Text = $"{eventKey} ({groupNode.Nodes.Count})";
-
                 treeView1.EndUpdate();
             }));
         }
 
         private void DumpRawPayload(string source, string content)
         {
-            if (string.IsNullOrEmpty(content) || content.Length < 500)
-            {
-                return;
-            }
-
+            if (string.IsNullOrEmpty(content) || content.Length < 500) return;
             try
             {
                 string dumpDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "dumps");
                 Directory.CreateDirectory(dumpDir);
-
-                string timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff");
-                string fileName = $"{timestamp}_{source}_{content.Length}.txt";
-                string filePath = Path.Combine(dumpDir, fileName);
-
+                string filePath = Path.Combine(dumpDir, $"{DateTime.Now:yyyyMMdd_HHmmss_fff}_{source}_{content.Length}.txt");
                 File.WriteAllText(filePath, content);
             }
             catch { }
@@ -406,10 +1361,7 @@ namespace CoreWebView2
             if (e.Response.StatusCode == 101)
             {
                 string wsUrl = e.Request.Uri;
-                this.BeginInvoke((Action)(() =>
-                {
-                    treeView1.Nodes.Add($"WEBSOCKET_OPENED: {wsUrl}");
-                }));
+                this.BeginInvoke((Action)(() => { treeView1.Nodes.Add($"WEBSOCKET_OPENED: {wsUrl}"); }));
                 return;
             }
 
@@ -423,31 +1375,22 @@ namespace CoreWebView2
                 using (var reader = new StreamReader(stream))
                 {
                     string rawContent = await reader.ReadToEndAsync();
-
                     if (TryExtractSeed(rawContent, out int gameSeed) && gameSeed != _currentSeed)
                     {
                         _currentSeed = gameSeed;
+                        AppendActionDumpLine($"[SEED-HTTP] {gameSeed}");
                         this.BeginInvoke((Action)(() =>
                         {
+                            ResetMatchState(keepNames: true);
                             _boardView.Tiles = CatanBoardGenerator.GenerateFromSeed(gameSeed);
                             _boardView.Invalidate();
-                        }));
-                    }
-
-                    if (rawContent.Contains("\"payload\""))
-                    {
-                        LogToFile("HTTP_RESP", "containsCatan");
-                        this.BeginInvoke((Action)(() =>
-                        {
-                            listBox1.Items.Insert(0, rawContent);
+                            _lastActionHint = $"Neues Brett (Seed {gameSeed})";
+                            UpdateProtocolPreview(force: false);
                         }));
                     }
                 }
             }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[WebResourceResponseReceived] {ex.Message}");
-            }
+            catch { }
         }
 
         private (string eventKey, string prettyJson) ParseMessage(string rawJson)
@@ -455,45 +1398,30 @@ namespace CoreWebView2
             try
             {
                 using var outerDoc = JsonDocument.Parse(rawJson);
-
                 if (outerDoc.RootElement.TryGetProperty("response", out var respElem) &&
                     respElem.TryGetProperty("payloadData", out var payloadDataElem))
                 {
-                    string innerRaw = payloadDataElem.GetString();
-                    return ParseInnerPayload(innerRaw);
+                    return ParseInnerPayload(payloadDataElem.GetString());
                 }
-
                 return ParseInnerPayload(rawJson);
             }
-            catch
-            {
-                return ("RAW", rawJson);
-            }
+            catch { return ("RAW", rawJson); }
         }
 
         private bool TryExtractSeed(string rawText, out int seed)
         {
             seed = 0;
-            if (string.IsNullOrEmpty(rawText)) return false;
+            if (string.IsNullOrEmpty(rawText) || rawText.IndexOf("seed", StringComparison.OrdinalIgnoreCase) < 0) return false;
 
-            if (rawText.IndexOf("seed", StringComparison.OrdinalIgnoreCase) < 0) return false;
-
-            var match = System.Text.RegularExpressions.Regex.Match(
-                rawText,
-                @"\\*""seed\\*""\s*:\s*(-?\d+)",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-
-            if (match.Success && int.TryParse(match.Groups[1].Value, out int foundSeed))
+            var match = System.Text.RegularExpressions.Regex.Match(rawText, @"\\*""seed\\*""\s*:\s*(-?\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (match.Success && int.TryParse(match.Groups[1].Value, out int foundSeed) && foundSeed != 0)
             {
-                if (foundSeed != 0)
-                {
-                    seed = foundSeed;
-                    Debug.WriteLine($"[[SEED GEFUNDEN]] Neuer Match-Seed: {seed}");
-                    return true;
-                }
+                seed = foundSeed;
+                return true;
             }
             return false;
         }
+
 
         private (string eventKey, string prettyJson) ParseInnerPayload(string jsonText)
         {
@@ -502,10 +1430,12 @@ namespace CoreWebView2
                 using var doc = JsonDocument.Parse(jsonText);
                 var root = doc.RootElement;
 
-                // Fall 1: Nakama Notifications
+                if (root.TryGetProperty("matchmaker_matched", out _)) return ("MATCHMAKER_FILTERED", "{}");
+
+
+
                 if (root.TryGetProperty("notifications", out var notifsElem) &&
-                    notifsElem.TryGetProperty("notifications", out var listElem) &&
-                    listElem.GetArrayLength() > 0)
+                    notifsElem.TryGetProperty("notifications", out var listElem) && listElem.GetArrayLength() > 0)
                 {
                     var firstNotif = listElem[0];
                     if (firstNotif.TryGetProperty("content", out var contentElem))
@@ -514,67 +1444,79 @@ namespace CoreWebView2
                         using var innerDoc = JsonDocument.Parse(innerContent);
                         var innerRoot = innerDoc.RootElement;
 
+                        // HIER EINSETZEN:
+                        if (innerRoot.TryGetProperty("colors", out var colorsEl) && colorsEl.ValueKind == JsonValueKind.Object)
+                        {
+                            foreach (var prop in colorsEl.EnumerateObject())
+                            {
+                                if (int.TryParse(prop.Name, out int pIdx) && int.TryParse(prop.Value.ToString(), out int cId))
+                                {
+                                    CatanBoardControl.PlayerColorMap[pIdx] = cId;
+                                }
+                            }
+                        }
+
+                        if (innerRoot.TryGetProperty("participants", out _)) TryParseMatchFoundColors(innerRoot);
+                        if (innerRoot.TryGetProperty("challenge", out _)) TryParseChallengePlayers(innerRoot);
+
                         string extCode = innerRoot.TryGetProperty("extCode", out var code) ? code.GetString() : "NOTIFICATION";
                         if (innerRoot.TryGetProperty("data", out var dataElem) && dataElem.ValueKind == JsonValueKind.Object)
                         {
+                            if (extCode == "GAME_TRADE") TryParseLiveTradeOffer(dataElem);
+
                             int ownerId = dataElem.TryGetProperty("actionOwnerId", out var ow) ? ow.GetInt32() : -1;
                             string stateBase64 = dataElem.TryGetProperty("gameActionState", out var st) ? st.GetString() : null;
 
-                            if (TryDecodeGameAction(stateBase64, out string actionSummary))
+                            if (TryDecodeGameAction(stateBase64, out string actionSummary, ownerId, "IN"))
                             {
                                 extCode = $"Sp. {ownerId}: {actionSummary}";
                             }
                         }
 
+                        // In ProcessIncomingData oder ParseInnerPayload nach Chat-Events suchen:
+                        if (innerRoot.TryGetProperty("extCode", out var codeEl) && codeEl.GetString() == "CHAT_MESSAGE")
+                        {
+                            // Absender und Text auslesen
+                            string sender = innerRoot.TryGetProperty("senderName", out var s) ? s.GetString() : "Unbekannt";
+                            string text = innerRoot.TryGetProperty("message", out var m) ? m.GetString() : "";
+
+                            AppendActionDumpLine($"[CHAT] {sender}: {text}");
+                        }
                         var opt = new JsonSerializerOptions { WriteIndented = true };
                         string formatted = JsonSerializer.Serialize(innerRoot, opt);
                         LogToFile(extCode, formatted);
                         return (extCode, formatted);
+
+                        // Direkt in ParseInnerPayload einbauen (z.B. bei den Notifications oder im Switch):
+                        if (innerRoot.TryGetProperty("extCode", out var codeCH) && codeCH.GetString() == "CHAT_MESSAGE")
+                        {
+                            string sender = innerRoot.TryGetProperty("senderName", out var s) ? s.GetString() : "Spieler";
+                            string text = innerRoot.TryGetProperty("message", out var m) ? m.GetString() : "";
+                            AppendActionDumpLine($"[CHAT] {sender}: {text}");
+                        }
                     }
                 }
 
-                // Fall 2: Verschachtelter "payload"-String
                 if (root.TryGetProperty("payload", out var payloadElem) && payloadElem.ValueKind == JsonValueKind.String)
                 {
-                    string unpacked = payloadElem.GetString();
-                    using var innerDoc = JsonDocument.Parse(unpacked);
-
-                    string key = "UNBEKANNT";
-                    if (innerDoc.RootElement.TryGetProperty("eventKey", out var keyElem))
-                    {
-                        key = keyElem.GetString();
-                    }
-
-                    var opt = new JsonSerializerOptions { WriteIndented = true };
-                    string formatted = JsonSerializer.Serialize(innerDoc.RootElement, opt);
+                    using var innerDoc = JsonDocument.Parse(payloadElem.GetString());
+                    string key = innerDoc.RootElement.TryGetProperty("eventKey", out var kEl) ? kEl.GetString() : "UNBEKANNT";
+                    string formatted = JsonSerializer.Serialize(innerDoc.RootElement, new JsonSerializerOptions { WriteIndented = true });
                     LogToFile(key, formatted);
                     return (key, formatted);
                 }
 
-                // Fall 3: Flaches JSON ohne Hülle
-                string directKey = "SYSTEM";
-                if (root.TryGetProperty("eventKey", out var directKeyElem))
-                {
-                    directKey = directKeyElem.GetString();
-                }
-
-                var options = new JsonSerializerOptions { WriteIndented = true };
-                string rawFormatted = JsonSerializer.Serialize(root, options);
+                string directKey = root.TryGetProperty("eventKey", out var dEl) ? dEl.GetString() : "SYSTEM";
+                string rawFormatted = JsonSerializer.Serialize(root, new JsonSerializerOptions { WriteIndented = true });
                 LogToFile(directKey, rawFormatted);
                 return (directKey, rawFormatted);
             }
-            catch
-            {
-                return ("RAW", jsonText);
-            }
+            catch { return ("RAW", jsonText); }
         }
 
-        private void listBox1_SelectedIndexChanged(object sender, EventArgs e)
-        {
-            textBox1.Text = listBox1.SelectedItem?.ToString() ?? string.Empty;
-        }
+        private void listBox1_SelectedIndexChanged(object sender, EventArgs e) => textBox1.Text = listBox1.SelectedItem?.ToString() ?? string.Empty;
 
-        private bool TryDecodeGameAction(string base64, out string summary)
+        private bool TryDecodeGameAction(string base64, out string summary, int ownerIndex = -1, string source = "IN")
         {
             summary = "";
             if (string.IsNullOrEmpty(base64)) return false;
@@ -585,66 +1527,317 @@ namespace CoreWebView2
                 if (bytes.Length < 16) return false;
 
                 int actionId = -1;
-                if (bytes[0] == 0x0C && bytes[1] == 0x00 && bytes[2] == 0x01 &&
-                    bytes[3] == 0x08 && bytes[4] == 0x00 && bytes[5] == 0x01)
+                if (bytes[0] == 0x0C && bytes[1] == 0x00 && bytes[2] == 0x01 && bytes[3] == 0x08 && bytes[4] == 0x00 && bytes[5] == 0x01)
                 {
-                    actionId = (bytes[6] << 24) | (bytes[7] << 16) | (bytes[8] << 8) | bytes[9];
+                    actionId = ReadInt32BE(bytes, 6);
                 }
 
-                for (int i = 0; i <= bytes.Length - 13; i++)
-                {
-                    if (bytes[i] == 0x08 &&
-                        bytes[i + 1] == 0x00 && bytes[i + 2] == 0x00 && bytes[i + 3] == 0x00 && bytes[i + 4] == 0x02)
-                    {
-                        int d1 = (bytes[i + 5] << 24) | (bytes[i + 6] << 16) | (bytes[i + 7] << 8) | bytes[i + 8];
-                        int d2 = (bytes[i + 9] << 24) | (bytes[i + 10] << 16) | (bytes[i + 11] << 8) | bytes[i + 12];
+                string enumName = Enum.IsDefined(typeof(CatanGameActionId), actionId) ? ((CatanGameActionId)actionId).ToString() : $"Action_{actionId}";
+                int stepNo = TryExtractStepNumber(bytes);
 
-                        if (d1 >= 1 && d1 <= 6 && d2 >= 1 && d2 <= 6)
+                int tailStart = Math.Max(0, bytes.Length - 96);
+                string hexTail = BitConverter.ToString(bytes, tailStart, bytes.Length - tailStart);
+                AppendActionDumpLine($"[{source} Sp={ownerIndex} Id={actionId}({enumName}) Step={stepNo}] {hexTail}");
+
+                string dedupKey = stepNo >= 0 ? $"{actionId}:{ownerIndex}:{stepNo}" : $"{actionId}:{ownerIndex}:{base64}";
+
+                if (actionId == (int)CatanGameActionId.Base_RollDice)
+                {
+                    for (int i = 0; i <= bytes.Length - 13; i++)
+                    {
+                        if (bytes[i] == 0x08 && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x00 && bytes[i + 3] == 0x00 && bytes[i + 4] == 0x02)
                         {
-                            summary = $"🎲 WÜRFEL: {d1} + {d2} = {d1 + d2}";
-                            return true;
+                            int d1 = ReadInt32BE(bytes, i + 5);
+                            int d2 = ReadInt32BE(bytes, i + 9);
+                            if (d1 >= 1 && d1 <= 6 && d2 >= 1 && d2 <= 6)
+                            {
+                                int rollSum = d1 + d2;
+                                summary = $"WÜRFEL: {d1} + {d2} = {rollSum}";
+                                this.BeginInvoke((Action)(() =>
+                                {
+                                    if (!_processedActionKeys.Add(dedupKey)) return;
+                                    _activePlayerIndex = ownerIndex;
+                                    _activeTradeOffer = "";
+                                    _lastDiceText = $"{d1}+{d2}={rollSum}";
+                                    _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} Wurf {_lastDiceText}";
+                                    DistributeDiceIncome(rollSum);
+                                    UpdateProtocolPreview(force: false);
+                                }));
+                                return true;
+                            }
                         }
                     }
                 }
 
-                if (actionId == 3) { summary = "🎲 Würfeln"; return true; }
-                if (actionId == 14) { summary = "Zug läuft / Rohstoffe"; return true; }
-
-                if (actionId == 6)
+                this.BeginInvoke((Action)(() =>
                 {
-                    if (TryExtractRobberMove(bytes, out int rx, out int ry))
-                    {
-                        summary = $"🥷 RÄUBER auf Feld ({rx}, {ry})";
-                        _ = this.BeginInvoke(() => _boardView?.MoveRobberTo(rx, ry));
-                        return true;
-                    }
-                    summary = "🥷 Räuber versetzen";
-                    return true;
-                }
+                    if (!_processedActionKeys.Add(dedupKey)) return;
+                    ApplyDecodedGameActionOnUi(actionId, enumName, ownerIndex, source, bytes);
+                }));
 
-                if (Enum.IsDefined(typeof(CatanGameActionId), actionId))
-                {
-                    summary = ((CatanGameActionId)actionId).ToString();
-                }
-                else
-                {
-                    summary = $"Aktion #{actionId}";
-                }
-
+                summary = enumName;
                 return true;
             }
-            catch
+            catch { return false; }
+        }
+
+        private void ApplyDecodedGameActionOnUi(int actionId, string enumName, int ownerIndex, string source, byte[] bytes)
+        {
+            if (ownerIndex >= 0) _activePlayerIndex = ownerIndex;
+            var player = ownerIndex >= 0 ? GetOrCreatePlayer(ownerIndex) : null;
+
+            switch (actionId)
             {
-                return false;
+                case (int)CatanGameActionId.Base_StartPhase_BuildSettlement:
+                case (int)CatanGameActionId.Base_BuildSettlement:
+                    if (player != null && TryExtractVertexPosition(bytes, out var sh1, out var sh2, out var sh3) &&
+                        CatanBoardControl.TryVertexToLandCorner(sh1, sh2, sh3, out int sx, out int sy, out int sCorner, out string sLabel))
+                    {
+                        string vKey = CatanBoardControl.MakeVertexKey(sh1, sh2, sh3);
+                        if (!_boardView.Buildings.Any(b => b.VertexKey == vKey))
+                        {
+                            var b = new CatanBuilding { X = sx, Y = sy, CornerIndex = sCorner, PlayerId = ownerIndex, IsCity = false, VertexKey = vKey, ProtocolLabel = sLabel };
+                            _boardView.Buildings.Add(b);
+                            _buildingRecords.Add(new BuildingRecord { Visual = b, Hexes = new[] { sh1, sh2, sh3 } });
+                            player.SettlementsCount++;
+
+                            if (actionId == (int)CatanGameActionId.Base_StartPhase_BuildSettlement)
+                            {
+                                player.StartSettlementsPlaced++;
+                                if (player.StartSettlementsPlaced == 2)
+                                {
+                                    foreach (var h in new[] { sh1, sh2, sh3 })
+                                    {
+                                        var tile = _boardView.Tiles.FirstOrDefault(t => t.X == h.x && t.Y == h.y);
+                                        if (tile != null)
+                                        {
+                                            int rIdx = TerrainToResIndex(tile.TerrainType);
+                                            if (rIdx >= 0) AddResource(player, rIdx, 1);
+                                        }
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                SpendResource(player, 0, 1);
+                                SpendResource(player, 1, 1);
+                                SpendResource(player, 2, 1);
+                                SpendResource(player, 3, 1);
+                            }
+
+                            RecalculateLongestRoads();
+                            _boardView.Invalidate();
+                            _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} Siedlung {sLabel}";
+                        }
+                    }
+                    break;
+
+                case (int)CatanGameActionId.Base_BuildCity:
+                    if (player != null && TryExtractVertexPosition(bytes, out var ch1, out var ch2, out var ch3))
+                    {
+                        string vKey = CatanBoardControl.MakeVertexKey(ch1, ch2, ch3);
+                        var existing = _boardView.Buildings.FirstOrDefault(b => b.VertexKey == vKey);
+                        if (existing != null && !existing.IsCity)
+                        {
+                            existing.IsCity = true;
+                            player.SettlementsCount = Math.Max(0, player.SettlementsCount - 1);
+                            player.CitiesCount++;
+                            SpendResource(player, 3, 2);
+                            SpendResource(player, 4, 3);
+                            _boardView.Invalidate();
+                            _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} Stadt {existing.ProtocolLabel}";
+                        }
+                    }
+                    break;
+
+                case (int)CatanGameActionId.Base_StartPhase_BuildRoad:
+                case (int)CatanGameActionId.Base_BuildRoad:
+                case (int)CatanGameActionId.Base_BuildFreeRoad:
+                    if (player != null && TryExtractEdgePosition(bytes, out var ra, out var rb) &&
+                        CatanBoardControl.TryEdgeToLandCorners(ra, rb, out int rx, out int ry, out int c1, out int c2, out string vk1, out string vk2, out string rLabel))
+                    {
+                        string eKey = CatanBoardControl.MakeEdgeKey(ra, rb);
+                        if (!_boardView.Roads.Any(r => r.EdgeKey == eKey))
+                        {
+                            _boardView.Roads.Add(new CatanRoad
+                            {
+                                X1 = rx,
+                                Y1 = ry,
+                                CornerIndex1 = c1,
+                                CornerIndex2 = c2,
+                                PlayerId = ownerIndex,
+                                EdgeKey = eKey,
+                                VertexKey1 = vk1,
+                                VertexKey2 = vk2,
+                                ProtocolLabel = rLabel
+                            });
+
+                            if (actionId == (int)CatanGameActionId.Base_BuildRoad) { SpendResource(player, 0, 1); SpendResource(player, 1, 1); }
+
+                            RecalculateLongestRoads();
+                            _boardView.Invalidate();
+                            _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} Straße {rLabel}";
+                        }
+                    }
+                    break;
+
+                case (int)CatanGameActionId.Base_Robber_Move:
+                    if (TryExtractRobberMove(bytes, out int robX, out int robY))
+                    {
+                        _boardView?.MoveRobberTo(robX, robY);
+                        string coord = CatanBoardControl.TryMapAxialToRowCol(robX, robY, out int r, out int c) ? $"T({r}-{c})" : $"({robX},{robY})";
+                        _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} Räuber auf {coord}";
+                    }
+                    break;
+
+                case (int)CatanGameActionId.Base_Robber_HandOverResourcesToRobber:
+                    if (player != null)
+                    {
+                        var discarded = ExtractResourceEntries(bytes, 0, bytes.Length);
+                        foreach (var (resId, cnt) in discarded) SpendResource(player, resId, cnt);
+                        _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} warf {discarded.Sum(x => x.count)} ab";
+                    }
+                    break;
+
+                case (int)CatanGameActionId.Base_SelectPlayerToRob:
+                    if (player != null && TryExtractRobVictim(bytes, out int victimId))
+                    {
+                        var victim = GetOrCreatePlayer(victimId);
+                        if (victim.TotalCards > 0)
+                        {
+                            int nonZeroCount = 0, singleRes = -1, knownSum = 0;
+                            for (int i = 0; i < 5; i++)
+                            {
+                                knownSum += victim.Res[i];
+                                if (victim.Res[i] > 0) { nonZeroCount++; singleRes = i; }
+                            }
+
+                            if (!victim.HandUncertain && knownSum == victim.TotalCards && nonZeroCount == 1 && singleRes >= 0)
+                            {
+                                SpendResource(victim, singleRes, 1);
+                                AddResource(player, singleRes, 1);
+                            }
+                            else
+                            {
+                                victim.TotalCards = Math.Max(0, victim.TotalCards - 1);
+                                victim.HandUncertain = true;
+                                player.TotalCards++;
+                                player.UnknownGained++;
+                                player.HandUncertain = true;
+                            }
+                        }
+                        _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} beklaut {GetShortPlayerLabel(victimId)}";
+                    }
+                    break;
+
+                case (int)CatanGameActionId.Base_BuyDevelopmentCard:
+                    if (player != null)
+                    {
+                        SpendResource(player, 2, 1); SpendResource(player, 3, 1); SpendResource(player, 4, 1);
+                        player.DevCardsInHand++;
+                        if (source == "OUT" || ownerIndex == _myPlayerIndex)
+                        {
+                            int dType = TryExtractDevCardType(bytes, 0x03, 0xEE);
+                            if (dType >= 0) player.OwnDevCards.Add(DevCardTypeLabel(dType));
+                        }
+                        _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} kauft Entw.-Karte";
+                    }
+                    break;
+
+                case (int)CatanGameActionId.Base_PlayDevelopmentCard:
+                    if (player != null)
+                    {
+                        player.DevCardsInHand = Math.Max(0, player.DevCardsInHand - 1);
+                        int dType = TryExtractDevCardType(bytes, 0x00, 0x64);
+                        string label = dType >= 0 ? DevCardTypeLabel(dType) : "Entw.-Karte";
+
+                        if (ownerIndex == _myPlayerIndex && dType >= 0) player.OwnDevCards.Remove(label);
+
+                        if (dType == 0)
+                        {
+                            player.KnightsPlayed++;
+                            if (player.KnightsPlayed >= 3 && player.KnightsPlayed > _largestArmyBest)
+                            {
+                                _largestArmyHolder = player.Index;
+                                _largestArmyBest = player.KnightsPlayed;
+                            }
+                        }
+                        _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} spielt {label}";
+                    }
+                    break;
+
+                case (int)CatanGameActionId.Base_DevCard_Inventor_SelectResources:
+                    if (player != null)
+                    {
+                        var invList = ExtractResourceEntries(bytes, 0, bytes.Length);
+                        foreach (var (rId, cnt) in invList) AddResource(player, rId, cnt);
+                        _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} Erfindung (+{invList.Sum(x => x.count)})";
+                    }
+                    break;
+
+                case (int)CatanGameActionId.Base_DevCard_Monopoly_SelectResourceType:
+                    if (player != null)
+                    {
+                        int monoRes = TryExtractMonopolyResource(bytes);
+                        if (monoRes >= 0)
+                        {
+                            int gained = 0;
+                            foreach (var other in _players.Values.Where(o => o.Index != player.Index))
+                            {
+                                int amt = other.Res[monoRes];
+                                if (amt > 0) { SpendResource(other, monoRes, amt); gained += amt; }
+                            }
+                            if (gained > 0) AddResource(player, monoRes, gained);
+                            _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} Monopol auf {ResNames[monoRes]} (+{gained})";
+                        }
+                    }
+                    break;
+
+                case (int)CatanGameActionId.Trade_FinishTrade:
+                case (int)CatanGameActionId.Trade_Bank:
+                    if (TryExtractTrade(bytes, out int pA, out int pB, out var giveList, out var wantList))
+                    {
+                        var trackA = GetOrCreatePlayer(pA);
+                        foreach (var (rId, cnt) in giveList) SpendResource(trackA, rId, cnt);
+                        foreach (var (rId, cnt) in wantList) AddResource(trackA, rId, cnt);
+
+                        if (pB >= 0)
+                        {
+                            var trackB = GetOrCreatePlayer(pB);
+                            foreach (var (rId, cnt) in wantList) SpendResource(trackB, rId, cnt);
+                            foreach (var (rId, cnt) in giveList) AddResource(trackB, rId, cnt);
+                            _lastActionHint = $"Handel {GetShortPlayerLabel(pA)} <-> {GetShortPlayerLabel(pB)}";
+                        }
+                        else
+                        {
+                            _lastActionHint = $"{GetShortPlayerLabel(pA)} Banktausch";
+                        }
+                        _activeTradeOffer = "";
+                    }
+                    break;
+
+                case (int)CatanGameActionId.Trade_CancelTrade:
+                    _activeTradeOffer = "";
+                    _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} Handel abgebrochen";
+                    break;
+
+                case (int)CatanGameActionId.Base_EndTurn:
+                    _activeTradeOffer = "";
+                    if (_players.Count > 0 && ownerIndex >= 0) _activePlayerIndex = (ownerIndex + 1) % _players.Count;
+                    _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} Zugende";
+                    break;
+
+                default:
+                    _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} {enumName}";
+                    break;
             }
+
+            UpdateProtocolPreview(force: false);
         }
 
         private void TreeView1_AfterSelect(object sender, TreeViewEventArgs e)
         {
-            if (e.Node.Tag is string jsonContent)
-            {
-                textBox1.Text = jsonContent;
-            }
+            if (e.Node.Tag is string jsonContent) textBox1.Text = jsonContent;
         }
 
         public enum CatanGameActionId
@@ -682,206 +1875,11 @@ namespace CoreWebView2
             Base_ShuffleDiceStack,
             Base_StartPhase_BuildFreeRoad,
             Base_NextPlayer_SixPlayer,
-            Cak_SetupPlayerInventory = 100,
-            Cak_SetupGame,
-            Cak_StartPhase_BuildSettlement,
-            Cak_StartPhase_BuildCity,
-            Cak_StartPhase_BuildRoad,
-            Cak_BuyCityImprovement,
-            Cak_BuildMetropol,
-            Cak_LoseMetropol,
-            Cak_ShuffleProgressCardStacks,
-            Cak_BuildKnight,
-            Cak_ActivateKnight,
-            Cak_UpgradeKnight,
-            Cak_MoveKnight,
-            Cak_RemoveRobber,
-            Cak_ReplaceKnight,
-            Cak_BuildWall,
-            Cak_DistributeResources,
-            Cak_Robber_HandOverResourcesToRobber,
-            Cak_ScienceBonusDistribution = 120,
-            Cak_RollDice = 151,
-            Cak_DistributeProgressCards,
-            Cak_DiscardProgressCardsAfterDice,
-            Cak_PlayProgressCard,
-            Cak_MoveBarbarians,
-            Cak_BarbariansDefenderOfCatan,
-            Cak_BarbariansChooseProgressCard,
-            Cak_BarbariansLoseCity,
-            Cak_BarbariansReset,
-            Cak_BuildCity,
-            Cak_Trade_Bank,
-            Cak_RemoveKnight,
-            Cak_DiscardProgressCardsAfterTurn,
-            Cak_BankSixPlayerExtraordinaryRound,
-            Cak_PlayProgressCard_Victory = 200,
-            Cak_PlayProgressCard_Mining,
-            Cak_PlayProgressCard_Irrigation,
-            Cak_PlayProgressCard_Merchant,
-            Cak_PlayProgressCard_Crane,
-            Cak_PlayProgressCard_Engineer,
-            Cak_PlayProgressCard_Medicine,
-            Cak_PlayProgressCard_Smith,
-            Cak_PlayProgressCard_Warlord = 209,
-            Cak_PlayProgressCard_Alchemist,
-            Cak_PlayProgressCard_ResourceMonopoly,
-            Cak_PlayProgressCard_TradeMonopoly,
-            Cak_PlayProgressCard_DistributeMonopoly,
-            Cak_PlayProgressCard_Inventor,
-            Cak_PlayProgressCard_MasterMerchant,
-            Cak_PlayProgressCard_CommercialHarbor,
-            Cak_PlayProgressCard_Bishop,
-            Cak_PlayProgressCard_Saboteur,
-            Cak_PlayProgressCard_Wedding,
-            Cak_PlayProgressCard_MerchantFleet,
-            Cak_PlayProgressCard_Intrigue,
-            Cak_PlayProgressCard_Deserter,
-            Cak_PlayProgressCard_Diplomat,
-            Cak_PlayProgressCard_Diplomat_PlaceRoad,
-            Cak_PlayProgressCard_Spy,
-            Cak_CommercialHarbor_PlayerChooseCommodity = 250,
-            Cak_Bishop_RobPlayers,
-            Cak_Deserter_SelectKnight,
-            Cak_Deserter_BuildKnight,
-            Cak_Spy_SelectCard,
-            Cak_Cancel_Smith,
-            Cak_Medicine_BuildCity,
-            Seafarer_BuildShip = 300,
-            Seafarer_MoveShip,
-            Seafarer_BuildSettlement,
-            Seafarer_StartPhase_BuildRoadShip,
-            Seafarer_StartPhase_BuildSettlement,
-            Seafarer_RobberPirat_Move,
-            Seafarer_RobberPirat_SelectPlayer,
-            Seafarer_ChooseGoldfieldResource = 308,
-            Seafarer_Check_FogField,
-            Seafarer_Check_Treasure,
-            Seafarer_Shuffle_TileValueList,
-            Seafarer_DistributeFogField,
-            Seafarer_StartPhase_DistributeFogField,
-            Seafarer_GoldDistributeFogField,
-            Seafarer_StartPhase_GoldDistributeFogField,
-            Seafarer_StartPhase_ShuffleTreasures,
-            Seafarer_Treasure_BrickWoolGrain,
-            Seafarer_Treasure_ChooseResource,
-            Seafarer_Treasure_GetACard,
-            Seafarer_Treasure_Roads,
-            Seafarer_BuildFreeRoad,
-            Seafarer_Check_FogField_FogIsland,
-            Seafarer_StartPhase_Treasure_BrickWoolGrain,
-            Seafarer_StartPhase_Treasure_ChooseResource,
-            Seafarer_StartPhase_Treasure_GetACard,
-            Seafarer_StartPhase_Treasure_Roads,
-            Seafarer_Shuffle_Harbors,
-            Seafarer_Shuffle_Islands,
-            Seafarer_ReductionInResources,
-            Seafarer_PlaceValueChip,
-            Seafarer_StartPhase_BuildFreeRoad,
-            CakSf_StartPhase_BuildSettlement = 400,
-            CakSf_StartPhase_BuildCity,
-            CakSf_RemoveRobber,
-            CakSf_PlayProgressCard_Diplomat = 405,
-            CakSf_PlayProgressCard_Diplomat_PlaceRoad,
-            CakSf_StartPhase_Treasure_GetACard,
-            CakSf_Treasure_GetACard,
             Trade_FinishTrade = 500,
             Trade_CancelTrade,
             Trade_Bank,
             Trade_FinishTradeSixPlayer,
-            Trade_BankSixPlayerExtraordinaryRound,
-            Inka_StartPhase_BuildSettlement = 600,
-            Inka_StartPhase_BuildRoad,
-            Inka_StartPhase_DistributeStartResources,
-            Inka_DistributeResources,
-            Inka_Robber_HandOverResourcesToRobber,
-            Inka_Robber_Move,
-            Inka_BuildSettlement,
-            Inka_BuildRoad,
-            Inka_CheckLongestRoad,
-            Inka_CheckLargestArmy,
-            Inka_CheckFall,
-            Inka_BuildNewSettlement,
-            Inka_CheckDevCardStack,
-            Inka_BuildFreeRoad,
-            Inka_UseKnightBonus,
-            Inka_DevCard_Monopoly_HandOverResourcesToPlayer,
-            Inka_BuildCity,
-            Inka_SetupPlayerClans,
-            Inka_Trade_Bank = 650,
-            SpecialScenario_StartPhase_BuildRoadShip = 701,
-            SpecialScenario_StartPhase_PlaceSettlement,
-            SpecialScenario_StartPhase_PlaceCity,
-            GreatCanal_DistributeResources = 730,
-            GreatCanal_BuildCanal,
-            GreatCanal_BuildSettlement,
-            GreatCanal_BuildShip,
-            GreatCanal_MoveShip,
-            GreatCanal_Trade_Bank,
-            GreatCanal_ChooseGoldfieldResource,
-            GreatCanal_PlayProgressCard_Inventor,
-            SpecialScenario_BuildKnight,
-            GreatCanal_Deserter_BuildKnight,
-            GreatCanal_StartPhase_TurnValueChips,
-            GreatCanal_BuildFreeRoad,
-            GreatCanal_PlayProgressCard_Diplomat_PlaceRoad,
-            EnchantedLand_BuildRoad = 750,
-            EnchantedLand_BuildCity,
-            EnchantedLand_MoveKnight,
-            EnchantedLand_KillingADragon,
-            EnchantedLand_ReplaceKnight,
-            EnchantedLand_PlayProgressCard_Intrigue,
-            EnchantedLand_Deserter_SelectKnight,
-            EnchantedLand_Deserter_BuildKnight,
-            EnchantedLand_PlayProgressCard_Inventor,
-            EnchantedLand_Medicine_BuildCity,
-            EnchantedLand_PlayProgressCard,
-            EnchantedLand_PlayProgressCard_Deserter,
-            EnchantedLand_BuildFreeRoad,
-            EnchantedLand_PlayProgressCard_Diplomat_PlaceRoad,
-            EnchantedLand_RemoveKnight,
-            BigGame_SetupBoard = 800,
-            BigGame_SetupRobbers,
-            BigGame_StartPhase_PromoteSettlement,
-            BigGame_StartPhase_DistributeSelectSettlement,
-            BigGame_PlayDevCardKnight = 805,
-            BigGame_RerollDiceForRobbers = 808,
-            BigGame_MoveRobbers,
-            BigGame_MoveRobberAfterDevCard,
-            BigGame_GetRobberResourcesAfterDevCard = 812,
-            BigGame_ChooseRobberResourcesAfterDevCard,
-            BigGame_ServerGameStart = 818,
-            BigGame_StartGame = 821,
-            BigGame_PlayDevelopmentCard,
-            BigGame_RollDice,
-            BigGame_NextSide,
-            BigGame_EndTurn = 826,
-            BigGame_HandOverResourcesToRobber = 829,
-            BigGame_StartNeighbourActions = 831,
-            BigGame_ApplyNeighbourAction,
-            BigGame_DistributeResources = 844,
-            BigGame_BuildSettlement,
-            BigGame_AwaitVictoryVerification = 848,
-            BigGame_SetupPlayerInventory,
-            BigGame_ShuffleDevCardStack,
-            BigGame_BuildRoad,
-            BigGame_BuildCity,
-            BigGame_BuyDevelopmentCard,
-            BigGame_BuildShip,
-            BigGame_MoveShip,
-            BigGame_FinishTrade,
-            BigGame_CancelTrade,
-            BigGame_TradeBank,
-            BigGame_DevCard_Inventor_SelectResources,
-            BigGame_BuildFreeRoad = 861,
-            BigGame_CheckLargestArmy,
-            BigGame_CheckLongestRoad,
-            BigGame_Win = 865,
-            BigGame_ReconnectFinished,
-            BigGame_BuildFinalLeaderboard,
-            BigGame_ReconnectMoveRobbersViaDevCard,
-            BigGame_BuildFreeRoadFailed,
-            Test_SkipStart = 1000
+            Trade_BankSixPlayerExtraordinaryRound
         }
     }
 }
