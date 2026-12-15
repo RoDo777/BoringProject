@@ -37,6 +37,15 @@ namespace CoreWebView2
         public string ProtocolLabel { get; set; } = string.Empty;
     }
 
+    public class CatanHarbor
+    {
+        public int LandX { get; set; }
+        public int LandY { get; set; }
+        public int WaterX { get; set; }
+        public int WaterY { get; set; }
+        public string HarborType { get; set; } = string.Empty; // "Generic", "Wood", "Clay", "Sheep", "Wheat", "Ore"
+    }
+
     public class CatanBoardControl : Control
     {
         private static readonly string[] CornerNames = { "R-O", "R-U", "U", "L-U", "L-O", "O" };
@@ -65,6 +74,10 @@ namespace CoreWebView2
         [Browsable(false)]
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public List<CatanBuilding> Buildings { get; set; } = new List<CatanBuilding>();
+
+        [Browsable(false)]
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public List<CatanHarbor> Harbors { get; set; } = new List<CatanHarbor>();
 
         [Browsable(false)]
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -268,8 +281,8 @@ namespace CoreWebView2
             float availW = Math.Max(100f, Width - padding * 2f);
             float availH = Math.Max(100f, Height - padding * 2f);
 
-            float radiusByW = availW / (5f * (float)Math.Sqrt(3));
-            float radiusByH = availH / 8f;
+            float radiusByW = availW / (5.85f * (float)Math.Sqrt(3));
+            float radiusByH = availH / 8.95f;
             float radius = Math.Max(16f, Math.Min(radiusByW, radiusByH));
 
             float originX = Width / 2f;
@@ -299,6 +312,14 @@ namespace CoreWebView2
                 if (tile.HasRobber)
                 {
                     DrawRobber(g, cx, cy, radius);
+                }
+            }
+
+            if (Harbors != null)
+            {
+                foreach (var harbor in Harbors)
+                {
+                    DrawHarbor(g, harbor, originX, originY, radius);
                 }
             }
 
@@ -368,6 +389,73 @@ namespace CoreWebView2
             return points;
         }
 
+        private void DrawHarbor(Graphics g, CatanHarbor h, float originX, float originY, float radius)
+        {
+            var (c1, c2) = (h.WaterX - h.LandX, h.WaterY - h.LandY) switch
+            {
+                (1, 0) => (0, 1),
+                (0, 1) => (1, 2),
+                (-1, 1) => (2, 3),
+                (-1, 0) => (3, 4),
+                (0, -1) => (4, 5),
+                (1, -1) => (5, 0),
+                _ => (-1, -1)
+            };
+            if (c1 < 0) return;
+
+            float cx = originX + radius * ((float)Math.Sqrt(3) * h.LandX + (float)Math.Sqrt(3) / 2f * h.LandY);
+            float cy = originY + radius * (1.5f * h.LandY);
+
+            PointF[] corners = GetHexCorners(cx, cy, radius);
+            PointF p1 = corners[c1 % 6];
+            PointF p2 = corners[c2 % 6];
+
+            float midX = (p1.X + p2.X) * 0.5f;
+            float midY = (p1.Y + p2.Y) * 0.5f;
+
+            float vx = midX - cx;
+            float vy = midY - cy;
+            float len = (float)Math.Sqrt(vx * vx + vy * vy);
+            if (len < 0.001f) return;
+
+            float nx = vx / len;
+            float ny = vy / len;
+
+            float hx = midX + nx * (radius * 0.44f);
+            float hy = midY + ny * (radius * 0.44f);
+
+            PointF dock1 = new PointF(p1.X + (p2.X - p1.X) * 0.25f, p1.Y + (p2.Y - p1.Y) * 0.25f);
+            PointF dock2 = new PointF(p1.X + (p2.X - p1.X) * 0.75f, p1.Y + (p2.Y - p1.Y) * 0.75f);
+
+            using (var pierPen = new Pen(Color.FromArgb(145, 95, 50), Math.Max(2f, radius * 0.055f)))
+            {
+                pierPen.StartCap = LineCap.Round;
+                pierPen.EndCap = LineCap.Round;
+                g.DrawLine(pierPen, dock1, new PointF(hx, hy));
+                g.DrawLine(pierPen, dock2, new PointF(hx, hy));
+            }
+
+            float hr = radius * 0.27f;
+            var badgeRect = new RectangleF(hx - hr, hy - hr, hr * 2f, hr * 2f);
+
+            bool isGeneric = h.HarborType == "Generic";
+            Color fillColor = isGeneric ? Color.FromArgb(245, 238, 218) : GetTerrainColor(h.HarborType);
+            Color textColor = (h.HarborType == "Wood" || h.HarborType == "Clay" || h.HarborType == "Ore")
+                ? Color.White
+                : Color.Black;
+            string label = isGeneric ? "3:1" : "2:1";
+
+            using var bgBrush = new SolidBrush(fillColor);
+            using var borderPen = new Pen(Color.FromArgb(45, 45, 45), Math.Max(1.3f, radius * 0.03f));
+            g.FillEllipse(bgBrush, badgeRect);
+            g.DrawEllipse(borderPen, badgeRect);
+
+            using var font = new Font("Arial", Math.Max(7f, radius * 0.18f), FontStyle.Bold);
+            using var textBrush = new SolidBrush(textColor);
+            var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            g.DrawString(label, font, textBrush, hx, hy + 0.5f, sf);
+        }
+
         private void DrawNumberChit(Graphics g, float cx, float cy, int number, float radius)
         {
             int strength = 6 - Math.Abs(7 - number);
@@ -435,11 +523,12 @@ namespace CoreWebView2
             Tiles.Clear();
             Buildings.Clear();
             Roads.Clear();
+            Harbors.Clear();
 
             (int x, int y, string res, int num)[] demo = {
                 (0, -2, "Wood", 5), (1, -2, "Clay", 10), (2, -2, "Sheep", 8),
                 (-1, -1, "Sheep", 2), (0, -1, "Wheat", 9), (1, -1, "Wheat", 11), (2, -1, "Wood", 4),
-                (-2, 0, "Wheat", 6), (-1, 0, "Ore", 4), (0, 0, "Desert", 0), (1, 0, "Sheep", 3), (2, 0, "Ore", 8),
+                (-2, 0, "Wheat", 6), (-1, 0, "Ore", 4), (0, 0, "Desert", 0), (1, 0, "Sheep", 3), (2, 0, "Ore", 11),
                 (-2, 1, "Clay", 3), (-1, 1, "Clay", 5), (0, 1, "Wood", 6), (1, 1, "Wheat", 12),
                 (-2, 2, "Ore", 8), (-1, 2, "Wood", 10), (0, 2, "Sheep", 9)
             };
@@ -455,6 +544,31 @@ namespace CoreWebView2
                     HasRobber = (d.res == "Desert")
                 });
             }
+
+            (int lx, int ly, int wx, int wy, string type)[] demoHarbors = {
+                ( 2, -1,  3, -2, "Generic"),
+                ( 1, -2,  2, -3, "Sheep"),
+                ( 0, -2,  0, -3, "Generic"),
+                (-1, -1, -2, -1, "Ore"),
+                (-2,  1, -3,  1, "Wheat"),
+                (-2,  2, -3,  3, "Generic"),
+                (-1,  2, -1,  3, "Wood"),
+                ( 1,  1,  1,  2, "Clay"),
+                ( 2,  0,  3,  0, "Generic")
+            };
+
+            foreach (var h in demoHarbors)
+            {
+                Harbors.Add(new CatanHarbor
+                {
+                    LandX = h.lx,
+                    LandY = h.ly,
+                    WaterX = h.wx,
+                    WaterY = h.wy,
+                    HarborType = h.type
+                });
+            }
+
             Invalidate();
         }
     }

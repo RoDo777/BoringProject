@@ -40,10 +40,13 @@ namespace CoreWebView2
 
         private int _currentSeed = 0;
 
+        private List<string> _currentHarbors = new();
+
         private sealed class PlayerTrack
         {
             public int Index;
             public string Name = "";
+            public double Elo = 0;
             public int[] Res = new int[5]; // 0=Holz, 1=Lehm, 2=Schaf, 3=Weiz, 4=Erz
             public int TotalCards = 0;
             public int UnknownGained = 0;
@@ -65,25 +68,8 @@ namespace CoreWebView2
 
         private static readonly string[] ResNames = { "Holz", "Lehm", "Schaf", "Weiz", "Erz" };
 
-        // Definition der 9 Hafen-Typen
-        private static readonly string[] HarborTypes = { "Holz", "Lehm", "Schaf", "Weiz", "Erz", "?", "?", "?", "?" };
-        private List<string> _currentHarbors = new();
-
-        private void GenerateHarbors(int seed)
-        {
-            var rng = new Random(seed);
-            var shuffled = HarborTypes.OrderBy(_ => rng.Next()).ToList();
-
-            _currentHarbors.Clear();
-            for (int i = 0; i < shuffled.Count; i++)
-            {
-                _currentHarbors.Add($"HAF: {shuffled[i]}(Pos {i + 1})");
-            }
-        }
-
-
         private readonly Dictionary<int, PlayerTrack> _players = new();
-        private readonly Dictionary<string, (int prefColor, int altColor)> _pendingColorPrefs = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, (int prefColor, int altColor, double elo)> _pendingColorPrefs = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<BuildingRecord> _buildingRecords = new();
         private readonly HashSet<string> _processedActionKeys = new();
         private int _myPlayerIndex = -1;
@@ -140,6 +126,7 @@ namespace CoreWebView2
 
             InitCockpitControls();
             ResetMatchState(keepNames: false);
+            UpdateHarborProtocolList(_boardView.Harbors);
 
             _lblClock = new Label
             {
@@ -191,7 +178,10 @@ namespace CoreWebView2
             reqReceiver.DevToolsProtocolEventReceived += (s, args) =>
             {
                 string reqJson = args.ParameterObjectAsJson;
-                if (reqJson.Contains("GAME_ACTION_V3")) ProcessNakamaPostRequest(reqJson);
+                if (reqJson.Contains("GAME_ACTION_V3") || reqJson.Contains("rpc") || reqJson.Contains("nakama") || reqJson.Contains("catan"))
+                {
+                    ProcessNakamaPostRequest(reqJson);
+                }
             };
 
             wsReceiver.DevToolsProtocolEventReceived += (s, args) =>
@@ -219,13 +209,7 @@ namespace CoreWebView2
             };
             this.Controls.Add(_lblStatus);
 
-            _chkEdit = new CheckBox
-            {
-                Text = "Edit",
-                Checked = false,
-                AutoSize = true,
-                Font = new Font("Segoe UI", 8.5f)
-            };
+            _chkEdit = new CheckBox { Text = "Edit", Checked = false, AutoSize = true, Font = new Font("Segoe UI", 8.5f) };
             _chkEdit.CheckedChanged += (s, e) =>
             {
                 if (_txtProtocol is not null)
@@ -237,13 +221,7 @@ namespace CoreWebView2
             };
             this.Controls.Add(_chkEdit);
 
-            _chkAutoSync = new CheckBox
-            {
-                Text = "Auto-Sync",
-                Checked = true,
-                AutoSize = true,
-                Font = new Font("Segoe UI", 8.5f)
-            };
+            _chkAutoSync = new CheckBox { Text = "Auto-Sync", Checked = true, AutoSize = true, Font = new Font("Segoe UI", 8.5f) };
             this.Controls.Add(_chkAutoSync);
 
             _txtProtocol = new TextBox
@@ -409,6 +387,42 @@ namespace CoreWebView2
             return p;
         }
 
+        private void UpdateHarborProtocolList(IEnumerable<CatanHarbor> harbors)
+        {
+            _currentHarbors.Clear();
+            if (harbors is null) return;
+
+            foreach (var h in harbors)
+            {
+                string resLabel = h.HarborType == "Generic"
+                    ? "3:1(?)"
+                    : $"2:1 {CatanBoardControl.ToProtocolResource(h.HarborType)}";
+                string posLabel = CatanBoardControl.TryMapAxialToRowCol(h.LandX, h.LandY, out int r, out int c)
+                    ? $"T({r}-{c})"
+                    : $"({h.LandX},{h.LandY})";
+                _currentHarbors.Add($"HAF: {resLabel,-9} an {posLabel}");
+            }
+        }
+
+        private void ApplyMatchSeed(int gameSeed, string sourceTag)
+        {
+            _currentSeed = gameSeed;
+            var (tiles, harbors) = CatanBoardGenerator.GenerateBoardFromSeed(gameSeed);
+            AppendActionDumpLine($"[{sourceTag}] {gameSeed}");
+
+            this.BeginInvoke((Action)(() =>
+            {
+                ResetMatchState(keepNames: true);
+                _boardView.Tiles = tiles;
+                _boardView.Harbors = harbors;
+                _boardView.Invalidate();
+
+                UpdateHarborProtocolList(harbors);
+                _lastActionHint = $"Neues Brett (Seed {gameSeed})";
+                UpdateProtocolPreview(force: false);
+            }));
+        }
+
         private static int ParseColorString(string colorId) => colorId switch
         {
             "COLOR_PLAYER_RED" => 0,
@@ -421,6 +435,34 @@ namespace CoreWebView2
             "COLOR_PLAYER_GREEN" => 5,
             _ => -1
         };
+
+        private void TryParseAccountDetails(JsonElement root)
+        {
+            try
+            {
+                string name = root.TryGetProperty("displayName", out var dn) ? dn.GetString() : (root.TryGetProperty("userName", out var un) ? un.GetString() : "");
+                double eloVal = 0;
+
+                if (root.TryGetProperty("elo", out var e) && e.ValueKind == JsonValueKind.Number) eloVal = e.GetDouble();
+                else if (root.TryGetProperty("skillrating", out var s) && s.ValueKind == JsonValueKind.Number) eloVal = s.GetDouble();
+
+                if (!string.IsNullOrEmpty(name) && eloVal > 0)
+                {
+                    this.BeginInvoke((Action)(() =>
+                    {
+                        foreach (var p in _players.Values)
+                        {
+                            if (p.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                            {
+                                p.Elo = Math.Round(eloVal > 100000 ? eloVal / 1000000.0 : eloVal, 1);
+                            }
+                        }
+                        UpdateProtocolPreview(force: false);
+                    }));
+                }
+            }
+            catch { }
+        }
 
         private void TryParseMatchFoundColors(JsonElement root)
         {
@@ -436,10 +478,15 @@ namespace CoreWebView2
 
                     int prefCol = -1;
                     int altCol = -1;
+                    double eloVal = 0;
+
                     if (p.TryGetProperty("scriptData", out var sd))
                     {
                         if (sd.TryGetProperty("playercolor", out var pc) && pc.ValueKind == JsonValueKind.Number)
                             altCol = pc.GetInt32();
+
+                        if (sd.TryGetProperty("elo", out var eloEl) && eloEl.ValueKind == JsonValueKind.Number)
+                            eloVal = eloEl.GetDouble();
 
                         if (sd.TryGetProperty("equipmentItems", out var eq) &&
                             eq.TryGetProperty("BoardPieces", out var bp) &&
@@ -448,7 +495,7 @@ namespace CoreWebView2
                             prefCol = ParseColorString(cid.GetString() ?? "");
                         }
                     }
-                    _pendingColorPrefs[name] = (prefCol, altCol);
+                    _pendingColorPrefs[name] = (prefCol, altCol, eloVal);
                 }
             }
             catch { }
@@ -481,62 +528,32 @@ namespace CoreWebView2
                             var p = GetOrCreatePlayer(i);
                             p.Name = names[i];
 
+                            if (_pendingColorPrefs.TryGetValue(names[i], out var prefInfo))
+                            {
+                                p.Elo = prefInfo.elo;
+                            }
+
                             if (names[i].Equals("sommerbreze", StringComparison.OrdinalIgnoreCase) ||
                                 names[i].Equals("Led Zeppelin 1965", StringComparison.OrdinalIgnoreCase))
                             {
                                 _myPlayerIndex = i;
+                                CatanBoardControl.PlayerColorMap[i] = 4;
+                                usedColors.Add(4);
                             }
                         }
 
                         var assigned = new int[names.Count];
                         Array.Fill(assigned, -1);
 
-                        var prefCounts = new Dictionary<int, int>();
                         for (int i = 0; i < names.Count; i++)
                         {
-                            if (_pendingColorPrefs.TryGetValue(names[i], out var pref) && pref.prefColor >= 0)
-                            {
-                                prefCounts[pref.prefColor] = prefCounts.GetValueOrDefault(pref.prefColor) + 1;
-                            }
-                        }
-                        for (int i = 0; i < names.Count; i++)
-                        {
-                            if (_pendingColorPrefs.TryGetValue(names[i], out var pref) && pref.prefColor >= 0 &&
-                                prefCounts.GetValueOrDefault(pref.prefColor) == 1)
-                            {
-                                assigned[i] = pref.prefColor;
-                                usedColors.Add(pref.prefColor);
-                            }
+                            if (i == _myPlayerIndex) assigned[i] = 4;
                         }
 
+                        int[] fallbackOrder = { 0, 1, 5, 2, 3 };
                         for (int i = 0; i < names.Count; i++)
                         {
                             if (assigned[i] >= 0) continue;
-                            if (_pendingColorPrefs.TryGetValue(names[i], out var pref))
-                            {
-                                if (pref.prefColor >= 0 && !usedColors.Contains(pref.prefColor))
-                                {
-                                    assigned[i] = pref.prefColor;
-                                    usedColors.Add(pref.prefColor);
-                                }
-                                else if (pref.altColor >= 0 && pref.altColor <= 5 && !usedColors.Contains(pref.altColor))
-                                {
-                                    assigned[i] = pref.altColor;
-                                    usedColors.Add(pref.altColor);
-                                }
-                            }
-                        }
-
-                        int[] fallbackOrder = { 0, 4, 1, 5, 2, 3 };
-                        for (int i = 0; i < names.Count; i++)
-                        {
-                            if (assigned[i] >= 0) continue;
-                            if (i == _myPlayerIndex && !usedColors.Contains(4))
-                            {
-                                assigned[i] = 4;
-                                usedColors.Add(4);
-                                continue;
-                            }
                             foreach (int c in fallbackOrder)
                             {
                                 if (!usedColors.Contains(c))
@@ -599,6 +616,38 @@ namespace CoreWebView2
                     _activeTradeOffer = $"{who} bietet {giveStr} für {wantStr}";
                     UpdateProtocolPreview(force: false);
                 }));
+            }
+            catch { }
+        }
+
+        private void TryParseLeaderboardEntries(JsonElement root)
+        {
+            try
+            {
+                if (!root.TryGetProperty("PLAYER_ELO_RANKING.EXPANSION.CatanBaseGame", out var listEl) ||
+                    listEl.ValueKind != JsonValueKind.Array) return;
+
+                foreach (var entry in listEl.EnumerateArray())
+                {
+                    string uName = entry.TryGetProperty("userName", out var u) ? (u.GetString() ?? "") : "";
+                    long score = entry.TryGetProperty("score", out var s) ? s.GetInt64() : 0;
+
+                    double computedElo = score > 0 ? Math.Round(score / 1000000.0, 1) : 0;
+
+                    if (string.IsNullOrEmpty(uName)) continue;
+
+                    this.BeginInvoke((Action)(() =>
+                    {
+                        foreach (var p in _players.Values)
+                        {
+                            if (p.Name.Equals(uName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                p.Elo = computedElo;
+                            }
+                        }
+                        UpdateProtocolPreview(force: false);
+                    }));
+                }
             }
             catch { }
         }
@@ -767,6 +816,40 @@ namespace CoreWebView2
             return col;
         }
 
+        private string CalculateIncomeStats()
+        {
+            if (_boardView?.Tiles == null || _boardView.Tiles.Count == 0) return "Kein Brett";
+
+            double[] diceProb = { 0, 0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0 };
+            var stats = new Dictionary<int, double>();
+
+            foreach (var tile in _boardView.Tiles)
+            {
+                if (tile.DiceNumber <= 0 || tile.HasRobber) continue;
+                double weight = diceProb[tile.DiceNumber];
+                int resIdx = TerrainToResIndex(tile.TerrainType);
+                if (resIdx < 0) continue;
+
+                foreach (var rec in _buildingRecords)
+                {
+                    if (rec.Hexes.Any(h => h.x == tile.X && h.y == tile.Y))
+                    {
+                        int pId = rec.Visual.PlayerId;
+                        double income = rec.Visual.IsCity ? 2.0 * weight : 1.0 * weight;
+                        stats[pId] = stats.GetValueOrDefault(pId) + income;
+                    }
+                }
+            }
+
+            var parts = new List<string>();
+            foreach (var kv in stats.OrderBy(x => x.Key))
+            {
+                parts.Add($"{GetShortPlayerLabel(kv.Key)}: {Math.Round(kv.Value / 36.0 * 100, 1)}%");
+            }
+
+            return parts.Count > 0 ? string.Join(" | ", parts) : "Keine Erträge";
+        }
+
         private void AppendActionDumpLine(string line)
         {
             if (_actionDumpCount >= 800) return;
@@ -835,11 +918,10 @@ namespace CoreWebView2
             string RankCell(PlayerTrack p)
             {
                 int sp = GetVisibleVictoryPoints(p);
-                // Erweiterter Tie-Breaker: Zählt Spieler mit MEHR Punkten + Spieler mit GLEICHEN Punkten und niedrigerem Index
                 int rank = 1 + orderedPlayers.Count(o => {
                     int oSp = GetVisibleVictoryPoints(o);
                     if (oSp != sp) return oSp > sp;
-                    return o.Index < p.Index; // Wer zuerst dran war, kriegt bei Gleichstand den besseren Platz
+                    return o.Index < p.Index;
                 });
 
                 if (rank == 1 && sp > 0) return $"**1.({sp})";
@@ -909,10 +991,8 @@ namespace CoreWebView2
             sb.AppendLine();
 
             sb.AppendLine("// HÄFEN");
-            if (_currentHarbors.Count > 0)
-                sb.AppendLine(string.Join("\n", _currentHarbors));
-            else
-                sb.AppendLine("HAF: ?");
+            if (_currentHarbors.Count > 0) sb.AppendLine(string.Join("\n", _currentHarbors));
+            else sb.AppendLine("HAF: ?");
             sb.AppendLine();
 
             sb.AppendLine("// SPIELER");
@@ -922,17 +1002,22 @@ namespace CoreWebView2
                 string col = CatanBoardControl.GetPlayerColorName(p.Index);
                 int sp = GetVisibleVictoryPoints(p);
                 string handDetail = FormatHandBreakdown(p);
+                string eloTag = p.Elo > 0 ? $" ({Math.Round(p.Elo)} ELO)" : "";
 
                 if (p.Index == _myPlayerIndex)
                 {
                     string devDetail = p.OwnDevCards.Count > 0 ? string.Join(", ", p.OwnDevCards) + ", " : "";
-                    sb.AppendLine($"SPLR: {role} {col} [{p.Name}] (Pos {p.Index + 1}, {sp} SP) | Hand: {p.TotalCards} ({handDetail}) | Entw: {p.DevCardsInHand} ({devDetail}Ritter: {p.KnightsPlayed})");
+                    sb.AppendLine($"SPLR: {role} {col} [{p.Name}{eloTag}] (Pos {p.Index + 1}, {sp} SP) | Hand: {p.TotalCards} ({handDetail}) | Entw: {p.DevCardsInHand} ({devDetail}Ritter: {p.KnightsPlayed})");
                 }
                 else
                 {
-                    sb.AppendLine($"SPLR: {role} {col} [{p.Name}] (Pos {p.Index + 1}, {sp} SP) | Hand: {p.TotalCards} ({handDetail}) | Entw: {p.DevCardsInHand} (Ritter: {p.KnightsPlayed})");
+                    sb.AppendLine($"SPLR: {role} {col} [{p.Name}{eloTag}] (Pos {p.Index + 1}, {sp} SP) | Hand: {p.TotalCards} ({handDetail}) | Entw: {p.DevCardsInHand} (Ritter: {p.KnightsPlayed})");
                 }
             }
+            sb.AppendLine();
+
+            sb.AppendLine("// STATISTIK (ERTRAG / WURF)");
+            sb.AppendLine(CalculateIncomeStats());
             sb.AppendLine();
 
             sb.AppendLine("// STAND");
@@ -955,50 +1040,9 @@ namespace CoreWebView2
             sb.AppendLine($"AM-ZUG: {activeLabel} -> {_lastActionHint} (Letzter Wurf: {_lastDiceText})");
             if (!string.IsNullOrEmpty(_activeTradeOffer)) sb.AppendLine($"HANDEL: {_activeTradeOffer}");
 
-            sb.AppendLine("// STATISTIK (ERTRAG / WURF)");
-            sb.AppendLine(CalculateIncomeStats());
-            sb.AppendLine();
-            sb.AppendLine("// STATISTIK (ERTRAG / WURF)");
-            sb.AppendLine(CalculateIncomeStats());
-            sb.AppendLine();
-
             return sb.ToString();
         }
 
-        // Füge diese Methode unten in Form1.cs ein:
-        private string CalculateIncomeStats()
-        {
-            if (_boardView?.Tiles == null || _boardView.Tiles.Count == 0) return "Kein Brett";
-
-            double[] diceProb = { 0, 0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0 };
-            var stats = new Dictionary<int, double>();
-
-            foreach (var tile in _boardView.Tiles)
-            {
-                if (tile.DiceNumber <= 0 || tile.HasRobber) continue;
-                double weight = diceProb[tile.DiceNumber];
-                int resIdx = TerrainToResIndex(tile.TerrainType);
-                if (resIdx < 0) continue;
-
-                foreach (var rec in _buildingRecords)
-                {
-                    if (rec.Hexes.Any(h => h.x == tile.X && h.y == tile.Y))
-                    {
-                        int pId = rec.Visual.PlayerId;
-                        double income = rec.Visual.IsCity ? 2.0 * weight : 1.0 * weight;
-                        stats[pId] = stats.GetValueOrDefault(pId) + income;
-                    }
-                }
-            }
-
-            var parts = new List<string>();
-            foreach (var kv in stats.OrderBy(x => x.Key))
-            {
-                parts.Add($"{GetShortPlayerLabel(kv.Key)}: {Math.Round(kv.Value / 36.0 * 100, 1)}%");
-            }
-
-            return parts.Count > 0 ? string.Join(" | ", parts) : "Keine Erträge";
-        }
         private static string FormatHandBreakdown(PlayerTrack p)
         {
             var parts = new List<string>();
@@ -1058,12 +1102,18 @@ namespace CoreWebView2
         {
             h1 = default; h2 = default; h3 = default;
             var c = new List<(int x, int y)>();
-            for (int i = 0; i < bytes.Length - 15; i++)
+            for (int i = 0; i <= bytes.Length - 15; i++)
             {
-                if (bytes[i] == 0x08 && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x01 && bytes[i + 7] == 0x08 && bytes[i + 8] == 0x00 && bytes[i + 9] == 0x02)
+                if (bytes[i] == 0x08 && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x01 &&
+                    bytes[i + 7] == 0x08 && bytes[i + 8] == 0x00 && bytes[i + 9] == 0x02)
                 {
-                    int x = ReadInt32BE(bytes, i + 3), y = ReadInt32BE(bytes, i + 10);
-                    if (Math.Abs(x) <= 5 && Math.Abs(y) <= 5) { c.Add((x, y)); i += 13; }
+                    int x = ReadInt32BE(bytes, i + 3);
+                    int y = ReadInt32BE(bytes, i + 10);
+                    if (Math.Abs(x) <= 5 && Math.Abs(y) <= 5)
+                    {
+                        c.Add((x, y));
+                        i += 13;
+                    }
                 }
             }
             if (c.Count >= 3) { h1 = c[0]; h2 = c[1]; h3 = c[2]; return true; }
@@ -1074,37 +1124,21 @@ namespace CoreWebView2
         {
             a = default; b = default;
             var c = new List<(int x, int y)>();
-            for (int i = 0; i < bytes.Length - 15; i++)
+            for (int i = 0; i <= bytes.Length - 15; i++)
             {
-                if (bytes[i] == 0x08 && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x01 && bytes[i + 7] == 0x08 && bytes[i + 8] == 0x00 && bytes[i + 9] == 0x02)
+                if (bytes[i] == 0x08 && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x01 &&
+                    bytes[i + 7] == 0x08 && bytes[i + 8] == 0x00 && bytes[i + 9] == 0x02)
                 {
-                    int x = ReadInt32BE(bytes, i + 3), y = ReadInt32BE(bytes, i + 10);
-                    if (Math.Abs(x) <= 5 && Math.Abs(y) <= 5) { c.Add((x, y)); i += 13; }
+                    int x = ReadInt32BE(bytes, i + 3);
+                    int y = ReadInt32BE(bytes, i + 10);
+                    if (Math.Abs(x) <= 5 && Math.Abs(y) <= 5)
+                    {
+                        c.Add((x, y));
+                        i += 13;
+                    }
                 }
             }
             if (c.Count >= 2) { a = c[0]; b = c[1]; return true; }
-            return false;
-        }
-
-        private static bool TryReadCoordSubStruct(byte[] bytes, int offset, byte fieldId, out (int x, int y) coord, out int nextOffset)
-        {
-            coord = default; nextOffset = offset;
-            if (offset + 18 > bytes.Length) return false;
-
-            if (bytes[offset] == 0x0C && bytes[offset + 1] == 0x00 && bytes[offset + 2] == fieldId &&
-                bytes[offset + 3] == 0x08 && bytes[offset + 4] == 0x00 && bytes[offset + 5] == 0x01 &&
-                bytes[offset + 10] == 0x08 && bytes[offset + 11] == 0x00 && bytes[offset + 12] == 0x02)
-            {
-                int x = ReadInt32BE(bytes, offset + 6);
-                int y = ReadInt32BE(bytes, offset + 13);
-                if (Math.Abs(x) <= 5 && Math.Abs(y) <= 5)
-                {
-                    coord = (x, y);
-                    nextOffset = offset + 17;
-                    if (nextOffset < bytes.Length && bytes[nextOffset] == 0x00) nextOffset++;
-                    return true;
-                }
-            }
             return false;
         }
 
@@ -1311,18 +1345,7 @@ namespace CoreWebView2
         {
             if (TryExtractSeed(rawContent, out int gameSeed) && gameSeed != _currentSeed)
             {
-                _currentSeed = gameSeed;
-                GenerateHarbors(gameSeed);
-
-                AppendActionDumpLine($"[SEED-WS] {gameSeed}");
-                this.BeginInvoke((Action)(() =>
-                {
-                    ResetMatchState(keepNames: true);
-                    _boardView.Tiles = CatanBoardGenerator.GenerateFromSeed(gameSeed);
-                    _boardView.Invalidate();
-                    _lastActionHint = $"Neues Brett (Seed {gameSeed})";
-                    UpdateProtocolPreview(force: false);
-                }));
+                ApplyMatchSeed(gameSeed, "SEED-WS");
             }
 
             var (eventKey, prettyJson) = ParseMessage(rawContent);
@@ -1358,14 +1381,10 @@ namespace CoreWebView2
 
         private async void CoreWebView2_WebResourceResponseReceived(object sender, CoreWebView2WebResourceResponseReceivedEventArgs e)
         {
-            if (e.Response.StatusCode == 101)
-            {
-                string wsUrl = e.Request.Uri;
-                this.BeginInvoke((Action)(() => { treeView1.Nodes.Add($"WEBSOCKET_OPENED: {wsUrl}"); }));
-                return;
-            }
+            if (e.Response.StatusCode == 101) return;
 
-            if (!e.Request.Uri.Contains("catan")) return;
+            string uri = e.Request.Uri.ToLower();
+            if (!uri.Contains("nakama") && !uri.Contains("rpc") && !uri.Contains("gamesparks")) return;
 
             try
             {
@@ -1375,18 +1394,16 @@ namespace CoreWebView2
                 using (var reader = new StreamReader(stream))
                 {
                     string rawContent = await reader.ReadToEndAsync();
+                    if (rawContent.Length > 80000) return;
+
                     if (TryExtractSeed(rawContent, out int gameSeed) && gameSeed != _currentSeed)
                     {
-                        _currentSeed = gameSeed;
-                        AppendActionDumpLine($"[SEED-HTTP] {gameSeed}");
-                        this.BeginInvoke((Action)(() =>
-                        {
-                            ResetMatchState(keepNames: true);
-                            _boardView.Tiles = CatanBoardGenerator.GenerateFromSeed(gameSeed);
-                            _boardView.Invalidate();
-                            _lastActionHint = $"Neues Brett (Seed {gameSeed})";
-                            UpdateProtocolPreview(force: false);
-                        }));
+                        ApplyMatchSeed(gameSeed, "SEED-HTTP");
+                    }
+
+                    if (rawContent.Contains("ACCOUNT_GET_DETAILS") || rawContent.Contains("leaderboard") || rawContent.Contains("PLAYER_ELO"))
+                    {
+                        LogToFile("HTTP_RESPONSE_BODY", rawContent);
                     }
                 }
             }
@@ -1422,7 +1439,6 @@ namespace CoreWebView2
             return false;
         }
 
-
         private (string eventKey, string prettyJson) ParseInnerPayload(string jsonText)
         {
             try
@@ -1431,8 +1447,6 @@ namespace CoreWebView2
                 var root = doc.RootElement;
 
                 if (root.TryGetProperty("matchmaker_matched", out _)) return ("MATCHMAKER_FILTERED", "{}");
-
-
 
                 if (root.TryGetProperty("notifications", out var notifsElem) &&
                     notifsElem.TryGetProperty("notifications", out var listElem) && listElem.GetArrayLength() > 0)
@@ -1444,16 +1458,21 @@ namespace CoreWebView2
                         using var innerDoc = JsonDocument.Parse(innerContent);
                         var innerRoot = innerDoc.RootElement;
 
-                        // HIER EINSETZEN:
-                        if (innerRoot.TryGetProperty("colors", out var colorsEl) && colorsEl.ValueKind == JsonValueKind.Object)
+                        if (innerRoot.TryGetProperty("PLAYER_ELO_RANKING.EXPANSION.CatanBaseGame", out _))
                         {
-                            foreach (var prop in colorsEl.EnumerateObject())
-                            {
-                                if (int.TryParse(prop.Name, out int pIdx) && int.TryParse(prop.Value.ToString(), out int cId))
-                                {
-                                    CatanBoardControl.PlayerColorMap[pIdx] = cId;
-                                }
-                            }
+                            TryParseLeaderboardEntries(innerRoot);
+                        }
+
+                        if (innerRoot.TryGetProperty("displayName", out _) || innerRoot.TryGetProperty("userName", out _))
+                        {
+                            TryParseAccountDetails(innerRoot);
+                        }
+
+                        if (innerRoot.TryGetProperty("extCode", out var codeCH) && codeCH.GetString() == "CHAT_MESSAGE")
+                        {
+                            string sender = innerRoot.TryGetProperty("senderName", out var s) ? s.GetString() : "Spieler";
+                            string text = innerRoot.TryGetProperty("message", out var m) ? m.GetString() : "";
+                            AppendActionDumpLine($"[CHAT] {sender}: {text}");
                         }
 
                         if (innerRoot.TryGetProperty("participants", out _)) TryParseMatchFoundColors(innerRoot);
@@ -1473,27 +1492,10 @@ namespace CoreWebView2
                             }
                         }
 
-                        // In ProcessIncomingData oder ParseInnerPayload nach Chat-Events suchen:
-                        if (innerRoot.TryGetProperty("extCode", out var codeEl) && codeEl.GetString() == "CHAT_MESSAGE")
-                        {
-                            // Absender und Text auslesen
-                            string sender = innerRoot.TryGetProperty("senderName", out var s) ? s.GetString() : "Unbekannt";
-                            string text = innerRoot.TryGetProperty("message", out var m) ? m.GetString() : "";
-
-                            AppendActionDumpLine($"[CHAT] {sender}: {text}");
-                        }
                         var opt = new JsonSerializerOptions { WriteIndented = true };
                         string formatted = JsonSerializer.Serialize(innerRoot, opt);
                         LogToFile(extCode, formatted);
                         return (extCode, formatted);
-
-                        // Direkt in ParseInnerPayload einbauen (z.B. bei den Notifications oder im Switch):
-                        if (innerRoot.TryGetProperty("extCode", out var codeCH) && codeCH.GetString() == "CHAT_MESSAGE")
-                        {
-                            string sender = innerRoot.TryGetProperty("senderName", out var s) ? s.GetString() : "Spieler";
-                            string text = innerRoot.TryGetProperty("message", out var m) ? m.GetString() : "";
-                            AppendActionDumpLine($"[CHAT] {sender}: {text}");
-                        }
                     }
                 }
 
@@ -1835,10 +1837,7 @@ namespace CoreWebView2
             UpdateProtocolPreview(force: false);
         }
 
-        private void TreeView1_AfterSelect(object sender, TreeViewEventArgs e)
-        {
-            if (e.Node.Tag is string jsonContent) textBox1.Text = jsonContent;
-        }
+        private void TreeView1_AfterSelect(object sender, TreeViewEventArgs e) => textBox1.Text = e.Node.Tag?.ToString() ?? string.Empty;
 
         public enum CatanGameActionId
         {
