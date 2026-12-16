@@ -1,3 +1,10 @@
+//=========================================================== 12:35:30 =
+// Ja, die exakten ELO-Werte aller 4 Spieler sind direkt beim Matchstart (aus MatchFoundMessage)
+// in p.Elo verfuegbar (bei KI-Bots steht dort 0 -> Anzeige "-").
+// Unten ist die komplette Form1.cs inklusive der neuen ELO-Zeile + Trennlinie ganz oben in // ÜBERSICHT,
+// sodass du nach Spielende direkt alles in einem Rutsch kopieren kannst.
+// --- START Form1.cs ---
+
 using System.Text;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
@@ -39,6 +46,8 @@ namespace CoreWebView2
         private int _actionDumpCount = 0;
 
         private int _currentSeed = 0;
+        private int _currentColorSeed = 0;
+        private List<string> _lastOrderedNames = new();
 
         private List<string> _currentHarbors = new();
 
@@ -349,6 +358,7 @@ namespace CoreWebView2
         private void ResetMatchState(bool keepNames)
         {
             var oldNames = keepNames ? _players.ToDictionary(kv => kv.Key, kv => kv.Value.Name) : new Dictionary<int, string>();
+            var oldElos = keepNames ? _players.ToDictionary(kv => kv.Key, kv => kv.Value.Elo) : new Dictionary<int, double>();
 
             _players.Clear();
             int count = oldNames.Count >= 3 ? oldNames.Count : 4;
@@ -357,7 +367,8 @@ namespace CoreWebView2
                 _players[i] = new PlayerTrack
                 {
                     Index = i,
-                    Name = oldNames.TryGetValue(i, out var n) && !string.IsNullOrWhiteSpace(n) ? n : $"Sp.{i}"
+                    Name = oldNames.TryGetValue(i, out var n) && !string.IsNullOrWhiteSpace(n) ? n : $"Sp.{i}",
+                    Elo = oldElos.TryGetValue(i, out var elo) ? elo : 0
                 };
             }
 
@@ -366,7 +377,11 @@ namespace CoreWebView2
             _boardView?.Buildings.Clear();
             _boardView?.Roads.Clear();
 
-            if (!keepNames) _myPlayerIndex = -1;
+            if (!keepNames)
+            {
+                _myPlayerIndex = -1;
+                _lastOrderedNames.Clear();
+            }
             _activePlayerIndex = -1;
             _longestRoadHolder = -1;
             _longestRoadBest = 4;
@@ -418,6 +433,10 @@ namespace CoreWebView2
                 _boardView.Invalidate();
 
                 UpdateHarborProtocolList(harbors);
+                if (_lastOrderedNames.Count >= 3)
+                {
+                    ApplyPlayerNamesAndColors(_lastOrderedNames);
+                }
                 _lastActionHint = $"Neues Brett (Seed {gameSeed})";
                 UpdateProtocolPreview(force: false);
             }));
@@ -427,12 +446,18 @@ namespace CoreWebView2
         {
             "COLOR_PLAYER_RED" => 0,
             "COLOR_PLAYER_BLUE" => 1,
-            "COLOR_PLAYER_YELLOW" => 2,
             "COLOR_PLAYER_ORANGE" => 2,
-            "COLOR_PLAYER_PINK" => 3,
+            "COLOR_PLAYER_YELLOW" => 2,
+            "COLOR_PLAYER_CREMEWHITE" => 3,
             "COLOR_PLAYER_WHITE" => 3,
+            "COLOR_PLAYER_GREY" => 3,
+            "COLOR_PLAYER_GRAY" => 3,
             "COLOR_PLAYER_BROWN" => 4,
             "COLOR_PLAYER_GREEN" => 5,
+            "COLOR_PLAYER_PINK" => 12,
+            "COLOR_PLAYER_MAGENTA" => 12,
+            "COLOR_PLAYER_PURPLE" => 13,
+            "COLOR_PLAYER_VIOLET" => 13,
             _ => -1
         };
 
@@ -443,8 +468,16 @@ namespace CoreWebView2
                 string name = root.TryGetProperty("displayName", out var dn) ? dn.GetString() : (root.TryGetProperty("userName", out var un) ? un.GetString() : "");
                 double eloVal = 0;
 
-                if (root.TryGetProperty("elo", out var e) && e.ValueKind == JsonValueKind.Number) eloVal = e.GetDouble();
-                else if (root.TryGetProperty("skillrating", out var s) && s.ValueKind == JsonValueKind.Number) eloVal = s.GetDouble();
+                if (root.TryGetProperty("elo", out var e))
+                {
+                    if (e.ValueKind == JsonValueKind.Number) eloVal = e.GetDouble();
+                    else if (e.ValueKind == JsonValueKind.Object && e.TryGetProperty("CatanBaseGame", out var be) && be.ValueKind == JsonValueKind.Number)
+                        eloVal = be.GetDouble();
+                }
+                else if (root.TryGetProperty("skillrating", out var s) && s.ValueKind == JsonValueKind.Number)
+                {
+                    eloVal = s.GetDouble();
+                }
 
                 if (!string.IsNullOrEmpty(name) && eloVal > 0)
                 {
@@ -471,31 +504,49 @@ namespace CoreWebView2
                 if (!root.TryGetProperty("participants", out var partEl) || partEl.ValueKind != JsonValueKind.Array) return;
 
                 _pendingColorPrefs.Clear();
+                var foundNames = new List<string>();
+
                 foreach (var p in partEl.EnumerateArray())
                 {
-                    string name = p.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? "") : "";
+                    string name = "";
+                    if (p.TryGetProperty("displayName", out var dnEl)) name = dnEl.GetString() ?? "";
+                    else if (p.TryGetProperty("name", out var nEl)) name = nEl.GetString() ?? "";
+
                     if (string.IsNullOrWhiteSpace(name)) continue;
+                    foundNames.Add(name);
 
                     int prefCol = -1;
                     int altCol = -1;
                     double eloVal = 0;
 
-                    if (p.TryGetProperty("scriptData", out var sd))
+                    if (p.TryGetProperty("scriptData", out var sd) && sd.ValueKind == JsonValueKind.Object)
                     {
                         if (sd.TryGetProperty("playercolor", out var pc) && pc.ValueKind == JsonValueKind.Number)
                             altCol = pc.GetInt32();
 
-                        if (sd.TryGetProperty("elo", out var eloEl) && eloEl.ValueKind == JsonValueKind.Number)
-                            eloVal = eloEl.GetDouble();
+                        if (sd.TryGetProperty("elo", out var eloEl))
+                        {
+                            if (eloEl.ValueKind == JsonValueKind.Number)
+                                eloVal = eloEl.GetDouble();
+                            else if (eloEl.ValueKind == JsonValueKind.Object &&
+                                     eloEl.TryGetProperty("CatanBaseGame", out var baseElo) &&
+                                     baseElo.ValueKind == JsonValueKind.Number)
+                                eloVal = baseElo.GetDouble();
+                        }
 
-                        if (sd.TryGetProperty("equipmentItems", out var eq) &&
-                            eq.TryGetProperty("BoardPieces", out var bp) &&
+                        if (sd.TryGetProperty("equipmentItems", out var eq) && eq.ValueKind == JsonValueKind.Object &&
+                            eq.TryGetProperty("BoardPieces", out var bp) && bp.ValueKind == JsonValueKind.Object &&
                             bp.TryGetProperty("colorId", out var cid))
                         {
                             prefCol = ParseColorString(cid.GetString() ?? "");
                         }
                     }
                     _pendingColorPrefs[name] = (prefCol, altCol, eloVal);
+                }
+
+                if (foundNames.Count >= 3)
+                {
+                    ApplyPlayerNamesAndColors(foundNames);
                 }
             }
             catch { }
@@ -505,82 +556,73 @@ namespace CoreWebView2
         {
             try
             {
-                if (!root.TryGetProperty("challenge", out var chal)) return;
+                if (!root.TryGetProperty("challenge", out var chal) || chal.ValueKind != JsonValueKind.Object) return;
                 if (!chal.TryGetProperty("accepted", out var accepted) || accepted.ValueKind != JsonValueKind.Array) return;
 
                 var names = new List<string>();
                 foreach (var item in accepted.EnumerateArray())
                 {
-                    if (item.TryGetProperty("name", out var nameEl))
-                    {
-                        string n = nameEl.GetString() ?? "";
-                        if (!string.IsNullOrWhiteSpace(n)) names.Add(n);
-                    }
+                    string n = "";
+                    if (item.TryGetProperty("name", out var nameEl)) n = nameEl.GetString() ?? "";
+                    else if (item.TryGetProperty("displayName", out var dnEl)) n = dnEl.GetString() ?? "";
+
+                    if (!string.IsNullOrWhiteSpace(n)) names.Add(n);
                 }
 
                 if (names.Count >= 3)
                 {
-                    this.BeginInvoke((Action)(() =>
-                    {
-                        var usedColors = new HashSet<int>();
-                        for (int i = 0; i < names.Count; i++)
-                        {
-                            var p = GetOrCreatePlayer(i);
-                            p.Name = names[i];
-
-                            if (_pendingColorPrefs.TryGetValue(names[i], out var prefInfo))
-                            {
-                                p.Elo = prefInfo.elo;
-                            }
-
-                            if (names[i].Equals("sommerbreze", StringComparison.OrdinalIgnoreCase) ||
-                                names[i].Equals("Led Zeppelin 1965", StringComparison.OrdinalIgnoreCase))
-                            {
-                                _myPlayerIndex = i;
-                                CatanBoardControl.PlayerColorMap[i] = 4;
-                                usedColors.Add(4);
-                            }
-                        }
-
-                        var assigned = new int[names.Count];
-                        Array.Fill(assigned, -1);
-
-                        for (int i = 0; i < names.Count; i++)
-                        {
-                            if (i == _myPlayerIndex) assigned[i] = 4;
-                        }
-
-                        int[] fallbackOrder = { 0, 1, 5, 2, 3 };
-                        for (int i = 0; i < names.Count; i++)
-                        {
-                            if (assigned[i] >= 0) continue;
-                            foreach (int c in fallbackOrder)
-                            {
-                                if (!usedColors.Contains(c))
-                                {
-                                    assigned[i] = c;
-                                    usedColors.Add(c);
-                                    break;
-                                }
-                            }
-                        }
-
-                        for (int i = 0; i < names.Count; i++)
-                        {
-                            if (assigned[i] >= 0) CatanBoardControl.PlayerColorMap[i] = assigned[i];
-                        }
-
-                        foreach (var extraKey in _players.Keys.Where(k => k >= names.Count).ToList())
-                        {
-                            _players.Remove(extraKey);
-                        }
-                        _boardView?.Invalidate();
-                        AppendActionDumpLine($"[PLAYERS] {string.Join(", ", names.Select((n, idx) => $"{idx}={n}({CatanBoardControl.GetPlayerColorName(idx)})"))}");
-                        UpdateProtocolPreview(force: false);
-                    }));
+                    ApplyPlayerNamesAndColors(names);
                 }
             }
             catch { }
+        }
+
+        private void ApplyPlayerNamesAndColors(List<string> names)
+        {
+            var snapshot = new List<string>(names);
+            this.BeginInvoke((Action)(() =>
+            {
+                _lastOrderedNames = snapshot;
+                var specs = new (int prefColor, bool isAi)[snapshot.Count];
+
+                for (int i = 0; i < snapshot.Count; i++)
+                {
+                    var p = GetOrCreatePlayer(i);
+                    p.Name = snapshot[i];
+
+                    int pref = -1;
+                    bool isAi = true;
+                    if (_pendingColorPrefs.TryGetValue(snapshot[i], out var prefInfo))
+                    {
+                        if (prefInfo.elo > 0)
+                            p.Elo = Math.Round(prefInfo.elo > 100000 ? prefInfo.elo / 1000000.0 : prefInfo.elo, 1);
+                        pref = prefInfo.prefColor >= 0 ? prefInfo.prefColor : prefInfo.altColor;
+                        isAi = pref < 0;
+                    }
+                    specs[i] = (pref, isAi);
+
+                    if (snapshot[i].Equals("sommerbreze", StringComparison.OrdinalIgnoreCase) ||
+                        snapshot[i].Equals("Led Zeppelin 1965", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _myPlayerIndex = i;
+                    }
+                }
+
+                int[] assigned = CatanBoardGenerator.ComputePlayerColors(_currentSeed, _currentColorSeed, specs);
+                for (int i = 0; i < assigned.Length; i++)
+                {
+                    CatanBoardControl.PlayerColorMap[i] = assigned[i];
+                }
+
+                foreach (var extraKey in _players.Keys.Where(k => k >= snapshot.Count).ToList())
+                {
+                    _players.Remove(extraKey);
+                }
+
+                _boardView?.Invalidate();
+                AppendActionDumpLine($"[PLAYERS] cSeed={_currentColorSeed} | {string.Join(", ", snapshot.Select((n, idx) => $"{idx}={n}(pref={specs[idx].prefColor}->{CatanBoardControl.GetPlayerColorName(idx)})"))}");
+                UpdateProtocolPreview(force: false);
+            }));
         }
 
         private void TryParseLiveTradeOffer(JsonElement dataElem)
@@ -952,12 +994,16 @@ namespace CoreWebView2
                 return line.ToString().TrimEnd();
             }
 
+            string dividerLine = new string('-', 18) + string.Concat(orderedPlayers.Select(_ => "+" + new string('-', colW + 1)));
+
             sb.AppendLine("// ÜBERSICHT");
+            sb.AppendLine(FormatRow("ELO", p => p.Elo > 0 ? $"{Math.Round(p.Elo)}" : "-"));
+            sb.AppendLine(dividerLine);
             sb.AppendLine(FormatRow("Spieler", ColHeader));
             sb.AppendLine(FormatRow("Platz", RankCell));
             sb.AppendLine(FormatRow("Ressourc.a.Hand", p => p.HandUncertain ? $"{p.TotalCards}*" : $"{p.TotalCards}"));
             sb.AppendLine(FormatRow("DevCards a.Hand", p => $"{p.DevCardsInHand}"));
-            sb.AppendLine(new string('-', 18) + string.Concat(orderedPlayers.Select(_ => "+" + new string('-', colW + 1))));
+            sb.AppendLine(dividerLine);
             sb.AppendLine(FormatRow("Längste Straße", RoadCell));
             sb.AppendLine(FormatRow("Gespielte Ritter", KnightCell));
             sb.AppendLine();
@@ -1075,6 +1121,38 @@ namespace CoreWebView2
             return -1;
         }
 
+        private static bool HasCandidateList(byte[] bytes)
+        {
+            for (int i = 0; i <= bytes.Length - 4; i++)
+            {
+                if (bytes[i] == 0x0F && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x01 && bytes[i + 3] == 0x0C)
+                    return true;
+            }
+            return false;
+        }
+
+        private static List<(int x, int y)> ExtractFaceCoords(byte[] bytes, int start, int end, int maxCount)
+        {
+            var c = new List<(int x, int y)>();
+            int limit = Math.Min(end, bytes.Length - 14);
+            for (int i = Math.Max(0, start); i <= limit; i++)
+            {
+                if (bytes[i] == 0x08 && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x01 &&
+                    bytes[i + 7] == 0x08 && bytes[i + 8] == 0x00 && bytes[i + 9] == 0x02)
+                {
+                    int x = ReadInt32BE(bytes, i + 3);
+                    int y = ReadInt32BE(bytes, i + 10);
+                    if (Math.Abs(x) <= 5 && Math.Abs(y) <= 5)
+                    {
+                        c.Add((x, y));
+                        if (c.Count >= maxCount) break;
+                        i += 13;
+                    }
+                }
+            }
+            return c;
+        }
+
         private static bool TryExtractRobberMove(byte[] bytes, out int targetX, out int targetY)
         {
             targetX = 0; targetY = 0;
@@ -1101,44 +1179,70 @@ namespace CoreWebView2
         private static bool TryExtractVertexPosition(byte[] bytes, out (int x, int y) h1, out (int x, int y) h2, out (int x, int y) h3)
         {
             h1 = default; h2 = default; h3 = default;
-            var c = new List<(int x, int y)>();
-            for (int i = 0; i <= bytes.Length - 15; i++)
+
+            // 1. Gezielt nach SelectedPosition (Feld 2: 0C 00 02) mit PosType == 2 (Corner) suchen
+            for (int i = 0; i <= bytes.Length - 20; i++)
             {
-                if (bytes[i] == 0x08 && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x01 &&
-                    bytes[i + 7] == 0x08 && bytes[i + 8] == 0x00 && bytes[i + 9] == 0x02)
+                if (bytes[i] == 0x0C && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x02 &&
+                    bytes[i + 3] == 0x08 && bytes[i + 4] == 0x00 && bytes[i + 5] == 0x01 &&
+                    bytes[i + 6] == 0x00 && bytes[i + 7] == 0x00 && bytes[i + 8] == 0x00 && bytes[i + 9] == 0x02 &&
+                    bytes[i + 10] == 0x0C && bytes[i + 11] == 0x00)
                 {
-                    int x = ReadInt32BE(bytes, i + 3);
-                    int y = ReadInt32BE(bytes, i + 10);
-                    if (Math.Abs(x) <= 5 && Math.Abs(y) <= 5)
+                    var coords = ExtractFaceCoords(bytes, i + 13, i + 80, 3);
+                    if (coords.Count == 3)
                     {
-                        c.Add((x, y));
-                        i += 13;
+                        h1 = coords[0]; h2 = coords[1]; h3 = coords[2];
+                        return true;
                     }
                 }
             }
-            if (c.Count >= 3) { h1 = c[0]; h2 = c[1]; h3 = c[2]; return true; }
+
+            // 2. Fallback: Nur wenn keine Kandidatenliste im Paket steht und exakt 3 Koordinaten vorhanden sind
+            if (!HasCandidateList(bytes))
+            {
+                var all = ExtractFaceCoords(bytes, 0, bytes.Length, 4);
+                if (all.Count == 3)
+                {
+                    h1 = all[0]; h2 = all[1]; h3 = all[2];
+                    return true;
+                }
+            }
+
             return false;
         }
 
         private static bool TryExtractEdgePosition(byte[] bytes, out (int x, int y) a, out (int x, int y) b)
         {
             a = default; b = default;
-            var c = new List<(int x, int y)>();
-            for (int i = 0; i <= bytes.Length - 15; i++)
+
+            // 1. Gezielt nach SelectedPosition (Feld 2: 0C 00 02) mit PosType == 1 (Edge) suchen
+            for (int i = 0; i <= bytes.Length - 20; i++)
             {
-                if (bytes[i] == 0x08 && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x01 &&
-                    bytes[i + 7] == 0x08 && bytes[i + 8] == 0x00 && bytes[i + 9] == 0x02)
+                if (bytes[i] == 0x0C && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x02 &&
+                    bytes[i + 3] == 0x08 && bytes[i + 4] == 0x00 && bytes[i + 5] == 0x01 &&
+                    bytes[i + 6] == 0x00 && bytes[i + 7] == 0x00 && bytes[i + 8] == 0x00 && bytes[i + 9] == 0x01 &&
+                    bytes[i + 10] == 0x0C && bytes[i + 11] == 0x00)
                 {
-                    int x = ReadInt32BE(bytes, i + 3);
-                    int y = ReadInt32BE(bytes, i + 10);
-                    if (Math.Abs(x) <= 5 && Math.Abs(y) <= 5)
+                    var coords = ExtractFaceCoords(bytes, i + 13, i + 65, 2);
+                    if (coords.Count == 2)
                     {
-                        c.Add((x, y));
-                        i += 13;
+                        a = coords[0]; b = coords[1];
+                        return true;
                     }
                 }
             }
-            if (c.Count >= 2) { a = c[0]; b = c[1]; return true; }
+
+            // 2. Fallback: Nur wenn keine Kandidatenliste im Paket steht und exakt 2 Koordinaten vorhanden sind
+            if (!HasCandidateList(bytes))
+            {
+                var all = ExtractFaceCoords(bytes, 0, bytes.Length, 3);
+                if (all.Count == 2)
+                {
+                    a = all[0]; b = all[1];
+                    return true;
+                }
+            }
+
             return false;
         }
 
@@ -1153,7 +1257,7 @@ namespace CoreWebView2
                     bytes[i + 7] == 0x08 && bytes[i + 8] == 0x00 && bytes[i + 9] == 0x02)
                 {
                     int cnt = ReadInt32BE(bytes, i + 10);
-                    int searchEnd = Math.Min(endIdx - 7, i + 32);
+                    int searchEnd = Math.Min(endIdx - 7, i + 40);
                     for (int k = i + 14; k <= searchEnd; k++)
                     {
                         if (bytes[k] == 0x08 && bytes[k + 1] == 0x00 && bytes[k + 2] == 0xC8)
@@ -1306,7 +1410,7 @@ namespace CoreWebView2
                 {
                     this.BeginInvoke((Action)(() =>
                     {
-                        if (_myPlayerIndex != myIdx) { _myPlayerIndex = myIdx; GetOrCreatePlayer(myIdx); UpdateProtocolPreview(force: false); }
+                        if (_myPlayerIndex < 0) { _myPlayerIndex = myIdx; GetOrCreatePlayer(myIdx); UpdateProtocolPreview(force: false); }
                     }));
                 }
 
@@ -1343,6 +1447,16 @@ namespace CoreWebView2
 
         private void ProcessIncomingData(string rawContent)
         {
+            if (TryExtractColorSeed(rawContent, out int cSeed) && cSeed != _currentColorSeed)
+            {
+                _currentColorSeed = cSeed;
+                AppendActionDumpLine($"[COLOR-SEED] {cSeed}");
+                this.BeginInvoke((Action)(() =>
+                {
+                    if (_lastOrderedNames.Count >= 3) ApplyPlayerNamesAndColors(_lastOrderedNames);
+                }));
+            }
+
             if (TryExtractSeed(rawContent, out int gameSeed) && gameSeed != _currentSeed)
             {
                 ApplyMatchSeed(gameSeed, "SEED-WS");
@@ -1394,11 +1508,22 @@ namespace CoreWebView2
                 using (var reader = new StreamReader(stream))
                 {
                     string rawContent = await reader.ReadToEndAsync();
-                    if (rawContent.Length > 80000) return;
+                    if (rawContent.Length > 250000) return;
+
+                    if (TryExtractColorSeed(rawContent, out int cSeed) && cSeed != _currentColorSeed)
+                    {
+                        _currentColorSeed = cSeed;
+                        AppendActionDumpLine($"[COLOR-SEED] {cSeed}");
+                        this.BeginInvoke((Action)(() =>
+                        {
+                            if (_lastOrderedNames.Count >= 3) ApplyPlayerNamesAndColors(_lastOrderedNames);
+                        }));
+                    }
 
                     if (TryExtractSeed(rawContent, out int gameSeed) && gameSeed != _currentSeed)
                     {
                         ApplyMatchSeed(gameSeed, "SEED-HTTP");
+                        LogToFile("SEED_JSON", rawContent);
                     }
 
                     if (rawContent.Contains("ACCOUNT_GET_DETAILS") || rawContent.Contains("leaderboard") || rawContent.Contains("PLAYER_ELO"))
@@ -1434,6 +1559,20 @@ namespace CoreWebView2
             if (match.Success && int.TryParse(match.Groups[1].Value, out int foundSeed) && foundSeed != 0)
             {
                 seed = foundSeed;
+                return true;
+            }
+            return false;
+        }
+
+        private bool TryExtractColorSeed(string rawText, out int colorSeed)
+        {
+            colorSeed = 0;
+            if (string.IsNullOrEmpty(rawText) || rawText.IndexOf("colorSeed", StringComparison.OrdinalIgnoreCase) < 0) return false;
+
+            var match = System.Text.RegularExpressions.Regex.Match(rawText, @"\\*""colorSeed\\*""\s*:\s*(-?\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (match.Success && int.TryParse(match.Groups[1].Value, out int found))
+            {
+                colorSeed = found;
                 return true;
             }
             return false;
@@ -1882,3 +2021,6 @@ namespace CoreWebView2
         }
     }
 }
+
+// --- END Form1.cs ---
+//======================================================================
