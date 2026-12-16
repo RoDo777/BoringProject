@@ -138,20 +138,24 @@ namespace CoreWebView2
             0 => "Rot",
             1 => "Blau",
             2 => "Gelb",
-            3 => "Pink",
+            3 => "Weiß",
             4 => "Braun",
             5 => "Grün",
+            12 => "Pink",
+            13 => "Lila",
             _ => $"Sp{playerId}"
         };
 
         public static Color GetPlayerDrawingColor(int playerId) => GetColorIdForPlayer(playerId) switch
         {
-            0 => Color.FromArgb(220, 35, 35),  // Rot
-            1 => Color.FromArgb(30, 120, 215), // Blau
-            2 => Color.FromArgb(240, 165, 20), // Gelb/Orange
-            3 => Color.FromArgb(225, 45, 165), // Pink
-            4 => Color.FromArgb(145, 78, 36),  // Braun
-            5 => Color.FromArgb(40, 165, 55),  // Grün
+            0 => Color.FromArgb(220, 35, 35),   // Red
+            1 => Color.FromArgb(30, 120, 215),  // Blue
+            2 => Color.FromArgb(240, 165, 20),  // Orange
+            3 => Color.FromArgb(230, 230, 225), // CremeWhite (Silber/Weiß)
+            4 => Color.FromArgb(145, 78, 36),   // Brown
+            5 => Color.FromArgb(40, 165, 55),   // Green
+            12 => Color.FromArgb(230, 60, 165), // Pink
+            13 => Color.FromArgb(145, 65, 205), // Purple
             _ => Color.Gray
         };
 
