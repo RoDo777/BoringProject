@@ -1,3 +1,10 @@
+/* =========================================================== 16:12 17:05 =
+* Neuerungen in `Form1.cs`:
+  - `PlayerTrack.IsBot`: Erkennt Bot-Spieler automatisch (Anzeige als `BOT` statt `GEG` in `// SPIELER`).
+  - Hafen-Besitz pro Spieler: Ruft `_boardView.GetPlayerHarbors(p.Index)` ab und zeigt kontrollierte Häfen direkt bei jedem Spieler an (z. B. `| Häfen: 2:1 Erz, 3:1`).
+  - Eigene Siegpunkt-Karten: Werden bei `ICH` in der Tabelle und bei den Punkten transparent mitgezählt (z. B. `*1.(9+1)`), damit du deinen echten Siegstand immer sofort siehst.
+*/
+
 // --- START Form1.cs ---
 using System.Text;
 using System.IO;
@@ -49,6 +56,7 @@ namespace CoreWebView2
             public int Index;
             public string Name = "";
             public double Elo = 0;
+            public bool IsBot = false;
             public int[] Res = new int[5]; // 0=Holz, 1=Lehm, 2=Schaf, 3=Weiz, 4=Erz
             public int TotalCards = 0;
             public int UnknownGained = 0;
@@ -352,6 +360,7 @@ namespace CoreWebView2
         {
             var oldNames = keepNames ? _players.ToDictionary(kv => kv.Key, kv => kv.Value.Name) : new Dictionary<int, string>();
             var oldElos = keepNames ? _players.ToDictionary(kv => kv.Key, kv => kv.Value.Elo) : new Dictionary<int, double>();
+            var oldBots = keepNames ? _players.ToDictionary(kv => kv.Key, kv => kv.Value.IsBot) : new Dictionary<int, bool>();
 
             _players.Clear();
             int count = oldNames.Count >= 3 ? oldNames.Count : 4;
@@ -361,14 +370,14 @@ namespace CoreWebView2
                 {
                     Index = i,
                     Name = oldNames.TryGetValue(i, out var n) && !string.IsNullOrWhiteSpace(n) ? n : $"Sp.{i}",
-                    Elo = oldElos.TryGetValue(i, out var elo) ? elo : 0
+                    Elo = oldElos.TryGetValue(i, out var elo) ? elo : 0,
+                    IsBot = oldBots.TryGetValue(i, out var b) && b
                 };
             }
 
             _buildingRecords.Clear();
             _processedActionKeys.Clear();
-            _boardView?.Buildings.Clear();
-            _boardView?.Roads.Clear();
+            _boardView?.ResetPieces();
 
             if (!keepNames)
             {
@@ -691,15 +700,19 @@ namespace CoreWebView2
             string RankCell(PlayerTrack p)
             {
                 int sp = GetVisibleVictoryPoints(p);
+                int hiddenVp = (p.Index == _myPlayerIndex) ? p.OwnDevCards.Count(c => c == "Siegpunkt") : 0;
+                string spDisplay = hiddenVp > 0 ? $"{sp}+{hiddenVp}" : $"{sp}";
+
+                int totalSp = sp + hiddenVp;
                 int rank = 1 + orderedPlayers.Count(o => {
-                    int oSp = GetVisibleVictoryPoints(o);
-                    if (oSp != sp) return oSp > sp;
+                    int oSp = GetVisibleVictoryPoints(o) + ((o.Index == _myPlayerIndex) ? o.OwnDevCards.Count(c => c == "Siegpunkt") : 0);
+                    if (oSp != totalSp) return oSp > totalSp;
                     return o.Index < p.Index;
                 });
 
-                if (rank == 1 && sp > 0) return $"**1.({sp})";
-                if (rank == 2 && sp > 0) return $"*2.({sp})";
-                return $"{rank}.({sp})";
+                if (rank == 1 && totalSp > 0) return $"**1.({spDisplay})";
+                if (rank == 2 && totalSp > 0) return $"*2.({spDisplay})";
+                return $"{rank}.({spDisplay})";
             }
 
             string RoadCell(PlayerTrack p)
@@ -775,20 +788,25 @@ namespace CoreWebView2
             sb.AppendLine("// SPIELER");
             foreach (var p in orderedPlayers)
             {
-                string role = p.Index == _myPlayerIndex ? "ICH" : "GEG";
+                string role = p.Index == _myPlayerIndex ? "ICH" : (p.IsBot ? "BOT" : "GEG");
                 string col = CatanBoardControl.GetPlayerColorName(p.Index);
                 int sp = GetVisibleVictoryPoints(p);
                 string handDetail = FormatHandBreakdown(p);
                 string eloTag = p.Elo > 0 ? $" ({Math.Round(p.Elo)} ELO)" : "";
 
+                var myHarbors = _boardView?.GetPlayerHarbors(p.Index) ?? new List<string>();
+                string harborTag = myHarbors.Count > 0 ? $" | Häfen: {string.Join(", ", myHarbors)}" : "";
+
                 if (p.Index == _myPlayerIndex)
                 {
+                    int hiddenVp = p.OwnDevCards.Count(c => c == "Siegpunkt");
+                    string spDetail = hiddenVp > 0 ? $"{sp}+{hiddenVp}" : $"{sp}";
                     string devDetail = p.OwnDevCards.Count > 0 ? string.Join(", ", p.OwnDevCards) + ", " : "";
-                    sb.AppendLine($"SPLR: {role} {col} [{p.Name}{eloTag}] (Pos {p.Index + 1}, {sp} SP) | Hand: {p.TotalCards} ({handDetail}) | Entw: {p.DevCardsInHand} ({devDetail}Ritter: {p.KnightsPlayed})");
+                    sb.AppendLine($"SPLR: {role} {col} [{p.Name}{eloTag}] (Pos {p.Index + 1}, {spDetail} SP) | Hand: {p.TotalCards} ({handDetail}) | Entw: {p.DevCardsInHand} ({devDetail}Ritter: {p.KnightsPlayed}){harborTag}");
                 }
                 else
                 {
-                    sb.AppendLine($"SPLR: {role} {col} [{p.Name}{eloTag}] (Pos {p.Index + 1}, {sp} SP) | Hand: {p.TotalCards} ({handDetail}) | Entw: {p.DevCardsInHand} (Ritter: {p.KnightsPlayed})");
+                    sb.AppendLine($"SPLR: {role} {col} [{p.Name}{eloTag}] (Pos {p.Index + 1}, {sp} SP) | Hand: {p.TotalCards} ({handDetail}) | Entw: {p.DevCardsInHand} (Ritter: {p.KnightsPlayed}){harborTag}");
                 }
             }
             sb.AppendLine();
@@ -846,3 +864,4 @@ namespace CoreWebView2
     }
 }
 // --- ENDE Form1.cs ---
+//======================================================================

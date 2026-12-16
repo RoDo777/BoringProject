@@ -1,4 +1,11 @@
-﻿
+﻿/* =========================================================== 16:12 17:10 =
+* Neuerungen in `Form1.Network.cs`:
+  - Rejoin-Sync (`ProcessRejoinPayload` + `CollectRejoinActions`): fängt `GAME_GET_GAMESTATE_AND_ACTIONS_V3` ab und spielt alle vergangenen Züge, Bauten und den Räuber beim Wiedereinstieg live nach.
+  - HTTP-Antwort-Limit auf `500000` Bytes angehoben (damit Rejoin-Pakete nicht verworfen werden).
+  - Automatische `BOT`-Erkennung: Markiert Spieler als Bot, wenn sie als KI starten oder dein Client als Host deren Züge übernimmt.
+*/
+
+// --- START Form1.Network.cs ---
 using System.Text.Json;
 using System.IO;
 using System.Diagnostics;
@@ -165,12 +172,14 @@ namespace CoreWebView2
                         pref = prefInfo.prefColor >= 0 ? prefInfo.prefColor : prefInfo.altColor;
                         isAi = pref < 0;
                     }
+                    p.IsBot = isAi;
                     specs[i] = (pref, isAi);
 
                     if (snapshot[i].Equals("sommerbreze", StringComparison.OrdinalIgnoreCase) ||
                         snapshot[i].Equals("Led Zeppelin 1965", StringComparison.OrdinalIgnoreCase))
                     {
                         _myPlayerIndex = i;
+                        p.IsBot = false;
                     }
                 }
 
@@ -299,7 +308,21 @@ namespace CoreWebView2
                 {
                     this.BeginInvoke((Action)(() =>
                     {
-                        if (_myPlayerIndex < 0) { _myPlayerIndex = myIdx; GetOrCreatePlayer(myIdx); UpdateProtocolPreview(force: false); }
+                        if (_myPlayerIndex < 0)
+                        {
+                            _myPlayerIndex = myIdx;
+                            GetOrCreatePlayer(myIdx);
+                            UpdateProtocolPreview(force: false);
+                        }
+                        else if (myIdx != _myPlayerIndex)
+                        {
+                            var pBot = GetOrCreatePlayer(myIdx);
+                            if (!pBot.IsBot)
+                            {
+                                pBot.IsBot = true;
+                                UpdateProtocolPreview(force: false);
+                            }
+                        }
                     }));
                 }
 

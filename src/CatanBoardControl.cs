@@ -1,3 +1,13 @@
+/* =========================================================== 16:12 17:00 =
+* Neuerungen in `CatanBoardControl.cs`:
+  - Spielerfarbe 3 von "Weiß" / `(230, 230, 225)` auf offizielles Catan-"Silber" / `(145, 150, 158)` umgestellt (`GameColor.CremeWhite`).
+  - Neue Methode `GetHarborVertexKeys`: berechnet die beiden exakten `VertexKeys` der Kanten-Enden eines Hafens.
+  - Neue Methode `GetPlayerHarbors(playerId)`: prüft, welche 2:1- und 3:1-Häfen ein Spieler durch seine Siedlungen/Städte kontrolliert (wird direkt im Cockpit angezeigt).
+ SPIELER`, `9+1` SP bei eigener Siegpunktkarte und Bot-Flag).
+
+*/
+//======================================================================
+// --- START CatanBoardControl.cs ---
 using System.Drawing.Drawing2D;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -96,7 +106,24 @@ namespace CoreWebView2
             foreach (var tile in Tiles)
             {
                 tile.HasRobber = (tile.X == targetX && tile.Y == targetY);
+                if (tile.HasRobber)
+                {
+                    Debug.WriteLine($"[[Robber]] {DateTime.Now:HH:mm:ss} Räuber bewegt sich auf Feld ({targetX}, {targetY})");
+                }
             }
+            Invalidate();
+        }
+
+        public void ClearHarbors()
+        {
+            Harbors.Clear();
+            Invalidate();
+        }
+
+        public void ResetPieces()
+        {
+            Buildings.Clear();
+            Roads.Clear();
             Invalidate();
         }
 
@@ -138,7 +165,7 @@ namespace CoreWebView2
             0 => "Rot",
             1 => "Blau",
             2 => "Gelb",
-            3 => "Weiß",
+            3 => "Silber",
             4 => "Braun",
             5 => "Grün",
             12 => "Pink",
@@ -148,14 +175,14 @@ namespace CoreWebView2
 
         public static Color GetPlayerDrawingColor(int playerId) => GetColorIdForPlayer(playerId) switch
         {
-            0 => Color.FromArgb(220, 35, 35),   // Red
-            1 => Color.FromArgb(30, 120, 215),  // Blue
-            2 => Color.FromArgb(240, 165, 20),  // Orange
-            3 => Color.FromArgb(230, 230, 225), // CremeWhite (Silber/Weiß)
-            4 => Color.FromArgb(145, 78, 36),   // Brown
-            5 => Color.FromArgb(40, 165, 55),   // Green
-            12 => Color.FromArgb(230, 60, 165), // Pink
-            13 => Color.FromArgb(145, 65, 205), // Purple
+            0 => Color.FromArgb(220, 35, 35),   // Rot
+            1 => Color.FromArgb(30, 120, 215),  // Blau
+            2 => Color.FromArgb(240, 165, 20),  // Gelb/Orange
+            3 => Color.FromArgb(145, 150, 158), // Silber (GameColor.CremeWhite)
+            4 => Color.FromArgb(145, 78, 36),   // Braun
+            5 => Color.FromArgb(40, 165, 55),   // Grün
+            12 => Color.FromArgb(230, 55, 165), // Pink
+            13 => Color.FromArgb(145, 65, 205), // Lila
             _ => Color.Gray
         };
 
@@ -271,6 +298,34 @@ namespace CoreWebView2
             TryMapAxialToRowCol(landX, landY, out int row, out int col);
             protocolLabel = $"T({row}-{col}) {NeighborDirs[dirIdx].edgeName}";
             return true;
+        }
+
+        public static bool GetHarborVertexKeys(CatanHarbor h, out string vk1, out string vk2)
+        {
+            vk1 = ""; vk2 = "";
+            return TryEdgeToLandCorners((h.LandX, h.LandY), (h.WaterX, h.WaterY), out _, out _, out _, out _, out vk1, out vk2, out _);
+        }
+
+        public List<string> GetPlayerHarbors(int playerId)
+        {
+            var result = new List<string>();
+            if (Buildings == null || Harbors == null || Buildings.Count == 0 || Harbors.Count == 0) return result;
+
+            var pVertices = new HashSet<string>(Buildings.Where(b => b.PlayerId == playerId && !string.IsNullOrEmpty(b.VertexKey)).Select(b => b.VertexKey));
+            if (pVertices.Count == 0) return result;
+
+            foreach (var h in Harbors)
+            {
+                if (GetHarborVertexKeys(h, out string vk1, out string vk2))
+                {
+                    if (pVertices.Contains(vk1) || pVertices.Contains(vk2))
+                    {
+                        string desc = h.HarborType == "Generic" ? "3:1" : $"2:1 {ToProtocolResource(h.HarborType)}";
+                        if (!result.Contains(desc)) result.Add(desc);
+                    }
+                }
+            }
+            return result;
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -577,3 +632,4 @@ namespace CoreWebView2
         }
     }
 }
+// --- ENDE CatanBoardControl.cs ---
