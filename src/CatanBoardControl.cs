@@ -1,13 +1,11 @@
-/* =========================================================== 16:12 17:00 =
-* Neuerungen in `CatanBoardControl.cs`:
-  - Spielerfarbe 3 von "Weiß" / `(230, 230, 225)` auf offizielles Catan-"Silber" / `(145, 150, 158)` umgestellt (`GameColor.CremeWhite`).
-  - Neue Methode `GetHarborVertexKeys`: berechnet die beiden exakten `VertexKeys` der Kanten-Enden eines Hafens.
-  - Neue Methode `GetPlayerHarbors(playerId)`: prüft, welche 2:1- und 3:1-Häfen ein Spieler durch seine Siedlungen/Städte kontrolliert (wird direkt im Cockpit angezeigt).
- SPIELER`, `9+1` SP bei eigener Siegpunktkarte und Bot-Flag).
+//=========================================================== 17:12 22:57 =
+// Aenderungen in CatanBoardControl.cs:
+// - 4 Eck-Boxen etwas breiter und kompakter in der Hoehe (fuer 1 gemeinsame Ressourcen-Reihe)
+// - Groessere Ressourcen-Quadrate mit zentrierter Anzahl direkt IM Quadrat (ohne Klammern, automatischer Hell/Dunkel-Kontrast)
+// - Enge Paare: [Holz][Lehm] + Abstand + [Weiz][Schaf] + gleicher Abstand + [Erz]
+// - Insel leicht nach links verschoben (originX), damit die rechten Haefen mehr Luft zum Rand haben
+// - 30s-Countdown sitzt sauber ueber der unteren linken Box
 
-*/
-//======================================================================
-// --- START CatanBoardControl.cs ---
 using System.Drawing.Drawing2D;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -56,6 +54,14 @@ namespace CoreWebView2
         public string HarborType { get; set; } = string.Empty; // "Generic", "Wood", "Clay", "Sheep", "Wheat", "Ore"
     }
 
+    public class CatanPlayerHudInfo
+    {
+        public int PlayerId { get; set; }
+        public int Rank { get; set; } = 1;
+        public int[] Res { get; set; } = new int[5]; // 0=Holz, 1=Lehm, 2=Schaf/Wolle, 3=Weizen, 4=Erz
+        public bool HandUncertain { get; set; }
+    }
+
     public class CatanBoardControl : Control
     {
         private static readonly string[] CornerNames = { "R-O", "R-U", "U", "L-U", "L-O", "O" };
@@ -93,6 +99,22 @@ namespace CoreWebView2
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public List<CatanRoad> Roads { get; set; } = new List<CatanRoad>();
 
+        [Browsable(false)]
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public List<CatanPlayerHudInfo> PlayerHuds { get; set; } = new List<CatanPlayerHudInfo>();
+
+        [Browsable(false)]
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public int MyPlayerId { get; set; } = 0;
+
+        [Browsable(false)]
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public int TurnCountdownSeconds { get; set; } = -1;
+
+        [Browsable(false)]
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public bool TurnCountdownVisible { get; set; } = true;
+
         public CatanBoardControl()
         {
             DoubleBuffered = true;
@@ -101,29 +123,19 @@ namespace CoreWebView2
             BackColor = Color.FromArgb(70, 130, 180);
         }
 
+        public void ResetPieces()
+        {
+            Buildings.Clear();
+            Roads.Clear();
+            Invalidate();
+        }
+
         public void MoveRobberTo(int targetX, int targetY)
         {
             foreach (var tile in Tiles)
             {
                 tile.HasRobber = (tile.X == targetX && tile.Y == targetY);
-                if (tile.HasRobber)
-                {
-                    Debug.WriteLine($"[[Robber]] {DateTime.Now:HH:mm:ss} Räuber bewegt sich auf Feld ({targetX}, {targetY})");
-                }
             }
-            Invalidate();
-        }
-
-        public void ClearHarbors()
-        {
-            Harbors.Clear();
-            Invalidate();
-        }
-
-        public void ResetPieces()
-        {
-            Buildings.Clear();
-            Roads.Clear();
             Invalidate();
         }
 
@@ -300,29 +312,37 @@ namespace CoreWebView2
             return true;
         }
 
-        public static bool GetHarborVertexKeys(CatanHarbor h, out string vk1, out string vk2)
+        public static (string v1, string v2) GetHarborVertexKeys(CatanHarbor h)
         {
-            vk1 = ""; vk2 = "";
-            return TryEdgeToLandCorners((h.LandX, h.LandY), (h.WaterX, h.WaterY), out _, out _, out _, out _, out vk1, out vk2, out _);
+            if (TryEdgeToLandCorners((h.LandX, h.LandY), (h.WaterX, h.WaterY),
+                out _, out _, out _, out _, out string v1, out string v2, out _))
+            {
+                return (v1, v2);
+            }
+            return ("", "");
         }
 
         public List<string> GetPlayerHarbors(int playerId)
         {
             var result = new List<string>();
-            if (Buildings == null || Harbors == null || Buildings.Count == 0 || Harbors.Count == 0) return result;
+            if (Harbors == null || Buildings == null) return result;
 
-            var pVertices = new HashSet<string>(Buildings.Where(b => b.PlayerId == playerId && !string.IsNullOrEmpty(b.VertexKey)).Select(b => b.VertexKey));
-            if (pVertices.Count == 0) return result;
+            var playerVertices = new HashSet<string>(
+                Buildings.Where(b => b.PlayerId == playerId && !string.IsNullOrEmpty(b.VertexKey))
+                         .Select(b => b.VertexKey));
+
+            if (playerVertices.Count == 0) return result;
 
             foreach (var h in Harbors)
             {
-                if (GetHarborVertexKeys(h, out string vk1, out string vk2))
+                var (v1, v2) = GetHarborVertexKeys(h);
+                if ((!string.IsNullOrEmpty(v1) && playerVertices.Contains(v1)) ||
+                    (!string.IsNullOrEmpty(v2) && playerVertices.Contains(v2)))
                 {
-                    if (pVertices.Contains(vk1) || pVertices.Contains(vk2))
-                    {
-                        string desc = h.HarborType == "Generic" ? "3:1" : $"2:1 {ToProtocolResource(h.HarborType)}";
-                        if (!result.Contains(desc)) result.Add(desc);
-                    }
+                    string label = h.HarborType == "Generic"
+                        ? "3:1"
+                        : $"2:1 {ToProtocolResource(h.HarborType)}";
+                    if (!result.Contains(label)) result.Add(label);
                 }
             }
             return result;
@@ -340,11 +360,12 @@ namespace CoreWebView2
             float availW = Math.Max(100f, Width - padding * 2f);
             float availH = Math.Max(100f, Height - padding * 2f);
 
-            float radiusByW = availW / (5.85f * (float)Math.Sqrt(3));
+            float radiusByW = availW / (5.95f * (float)Math.Sqrt(3));
             float radiusByH = availH / 8.95f;
             float radius = Math.Max(16f, Math.Min(radiusByW, radiusByH));
 
-            float originX = Width / 2f;
+            // Insel leicht nach links verschieben, damit die rechten Haefen sauber ins Feld passen
+            float originX = Width / 2f - radius * 0.28f;
             float originY = Height / 2f;
 
             var tileCenters = new Dictionary<(int x, int y), PointF>();
@@ -431,6 +452,144 @@ namespace CoreWebView2
                     }
                 }
             }
+
+            // 4 breitere Spieler-Stat-Boxen in den Ecken (Uhrzeigersinn ab Unten-Links = ICH)
+            float hudBoxW = Math.Clamp(Width * 0.24f, 132f, 178f);
+            float hudBoxH = Math.Clamp(Height * 0.18f, 68f, 84f);
+            float hudMargin = 8f;
+
+            if (PlayerHuds != null && PlayerHuds.Count > 0)
+            {
+                var ordered = PlayerHuds.OrderBy(h => h.PlayerId).ToList();
+                int n = ordered.Count;
+                int startIdx = ordered.FindIndex(h => h.PlayerId == MyPlayerId);
+                if (startIdx < 0) startIdx = 0;
+
+                // Slot 0: Unten-Links (ICH), Slot 1: Oben-Links (+1), Slot 2: Oben-Rechts (+2), Slot 3: Unten-Rechts (+3)
+                RectangleF[] cornerRects =
+                {
+                    new RectangleF(hudMargin, Height - hudBoxH - hudMargin, hudBoxW, hudBoxH),
+                    new RectangleF(hudMargin, hudMargin, hudBoxW, hudBoxH),
+                    new RectangleF(Width - hudBoxW - hudMargin, hudMargin, hudBoxW, hudBoxH),
+                    new RectangleF(Width - hudBoxW - hudMargin, Height - hudBoxH - hudMargin, hudBoxW, hudBoxH)
+                };
+
+                for (int slot = 0; slot < Math.Min(4, n); slot++)
+                {
+                    var hud = ordered[(startIdx + slot) % n];
+                    DrawPlayerCornerHud(g, hud, cornerRects[slot]);
+                }
+            }
+
+            // Live-Countdown direkt ueber der eigenen Box unten links (kein Konflikt mit Haefen)
+            if (TurnCountdownSeconds >= 0 && TurnCountdownVisible)
+            {
+                Color timerColor = TurnCountdownSeconds >= 16 ? Color.FromArgb(15, 110, 35) :
+                                   TurnCountdownSeconds >= 10 ? Color.FromArgb(245, 210, 30) :
+                                   Color.FromArgb(225, 30, 30);
+
+                float fontSize = Math.Max(26f, Math.Min(52f, Height * 0.12f));
+                using var font = new Font("Arial Black", fontSize, FontStyle.Bold, GraphicsUnit.Pixel);
+                using var shadowBrush = new SolidBrush(Color.FromArgb(140, 0, 0, 0));
+                using var textBrush = new SolidBrush(timerColor);
+
+                string txt = TurnCountdownSeconds.ToString();
+                SizeF sz = g.MeasureString(txt, font);
+                float tx = hudMargin + 4f;
+                float ty = (PlayerHuds != null && PlayerHuds.Count > 0)
+                    ? (Height - hudBoxH - hudMargin - sz.Height - 2f)
+                    : (Height - sz.Height - 10f);
+
+                g.DrawString(txt, font, shadowBrush, tx + 2.5f, ty + 2.5f);
+                g.DrawString(txt, font, textBrush, tx, ty);
+            }
+        }
+
+        private void DrawPlayerCornerHud(Graphics g, CatanPlayerHudInfo hud, RectangleF rect)
+        {
+            Color pCol = GetPlayerDrawingColor(hud.PlayerId);
+            Color bgCol = Color.FromArgb(232, pCol.R, pCol.G, pCol.B);
+
+            using var path = CreateRoundedRect(rect, 10f);
+            using var bgBrush = new SolidBrush(bgCol);
+            using var borderPen = new Pen(Color.FromArgb(220, 20, 20, 20), 1.8f);
+            g.FillPath(bgBrush, path);
+            g.DrawPath(borderPen, path);
+
+            // Prominenter Rang oben mittig in Spielerfarbe auf heller Plakette
+            float pillH = Math.Clamp(rect.Height * 0.34f, 22f, 28f);
+            float pillW = Math.Min(rect.Width - 20f, pillH * 2.4f);
+            var pillRect = new RectangleF(rect.X + (rect.Width - pillW) * 0.5f, rect.Y + 5f, pillW, pillH);
+            using (var pillPath = CreateRoundedRect(pillRect, 6f))
+            using (var pillBrush = new SolidBrush(Color.FromArgb(245, 245, 240)))
+            using (var pillBorder = new Pen(Color.FromArgb(120, 0, 0, 0), 1f))
+            {
+                g.FillPath(pillBrush, pillPath);
+                g.DrawPath(pillBorder, pillPath);
+            }
+
+            float rankFontSize = Math.Max(13f, pillH * 0.68f);
+            using (var rankFont = new Font("Arial Black", rankFontSize, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var rankBrush = new SolidBrush(pCol))
+            {
+                var sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                g.DrawString($"{hud.Rank}.", rankFont, rankBrush, pillRect, sfCenter);
+            }
+
+            // 1 gemeinsame Reihe mit 5 grossen Quadraten (Zahl IM Quadrat):
+            // [Holz][Lehm]  <-- Abstand -->  [Weiz][Schaf]  <-- gleicher Abstand -->  [Erz]
+            int[] res = (hud.Res != null && hud.Res.Length >= 5) ? hud.Res : new int[5];
+            float availRowH = rect.Bottom - pillRect.Bottom - 8f;
+            float maxSqByW = (rect.Width - 26f) / 5.7f;
+            float sq = Math.Max(15f, Math.Min(availRowH * 0.88f, maxSqByW));
+            float centerY = pillRect.Bottom + 3f + availRowH * 0.5f;
+
+            float pairGap = Math.Max(2.5f, sq * 0.16f);
+            float groupGap = Math.Max(8f, sq * 0.48f);
+            float totalW = sq * 5f + pairGap * 2f + groupGap * 2f;
+            float startX = rect.X + (rect.Width - totalW) * 0.5f;
+
+            float xWood = startX;
+            float xClay = xWood + sq + pairGap;
+            float xWheat = xClay + sq + groupGap;
+            float xSheep = xWheat + sq + pairGap;
+            float xOre = xSheep + sq + groupGap;
+
+            DrawResSquare(g, xWood, centerY, sq, GetTerrainColor("Wood"), res[0]);
+            DrawResSquare(g, xClay, centerY, sq, GetTerrainColor("Clay"), res[1]);
+            DrawResSquare(g, xWheat, centerY, sq, GetTerrainColor("Wheat"), res[3]);
+            DrawResSquare(g, xSheep, centerY, sq, GetTerrainColor("Sheep"), res[2]);
+            DrawResSquare(g, xOre, centerY, sq, Color.FromArgb(165, 175, 185), res[4]);
+        }
+
+        private static void DrawResSquare(Graphics g, float x, float centerY, float sq, Color resColor, int count)
+        {
+            var sqRect = new RectangleF(x, centerY - sq * 0.5f, sq, sq);
+            using var fill = new SolidBrush(resColor);
+            using var border = new Pen(Color.Black, 1.3f);
+            g.FillRectangle(fill, sqRect);
+            g.DrawRectangle(border, sqRect.X, sqRect.Y, sqRect.Width, sqRect.Height);
+
+            bool lightSq = (resColor.R * 0.299 + resColor.G * 0.587 + resColor.B * 0.114) > 148;
+            Color txtCol = lightSq ? Color.Black : Color.White;
+
+            float fontSize = count >= 10 ? Math.Max(8.5f, sq * 0.48f) : Math.Max(9.5f, sq * 0.58f);
+            using var font = new Font("Consolas", fontSize, FontStyle.Bold, GraphicsUnit.Pixel);
+            using var txtBrush = new SolidBrush(txtCol);
+            var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            g.DrawString(count.ToString(), font, txtBrush, sqRect, sf);
+        }
+
+        private static GraphicsPath CreateRoundedRect(RectangleF bounds, float radius)
+        {
+            float d = radius * 2f;
+            var path = new GraphicsPath();
+            path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
+            path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
+            path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+            path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
         }
 
         private PointF[] GetHexCorners(float cx, float cy, float radius)
@@ -583,6 +742,8 @@ namespace CoreWebView2
             Buildings.Clear();
             Roads.Clear();
             Harbors.Clear();
+            TurnCountdownSeconds = -1;
+            TurnCountdownVisible = true;
 
             (int x, int y, string res, int num)[] demo = {
                 (0, -2, "Wood", 5), (1, -2, "Clay", 10), (2, -2, "Sheep", 8),
@@ -628,8 +789,17 @@ namespace CoreWebView2
                 });
             }
 
+            PlayerHuds = new List<CatanPlayerHudInfo>
+            {
+                new() { PlayerId = 0, Rank = 1, Res = new[] { 0, 0, 0, 0, 0 } },
+                new() { PlayerId = 1, Rank = 1, Res = new[] { 0, 0, 0, 0, 0 } },
+                new() { PlayerId = 2, Rank = 1, Res = new[] { 0, 0, 0, 0, 0 } },
+                new() { PlayerId = 3, Rank = 1, Res = new[] { 0, 0, 0, 0, 0 } }
+            };
+            MyPlayerId = 1;
+
             Invalidate();
         }
     }
 }
-// --- ENDE CatanBoardControl.cs ---
+//======================================================================
