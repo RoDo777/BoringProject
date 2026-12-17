@@ -345,35 +345,39 @@ namespace CoreWebView2
                 AppendActionDumpLine($"[{source} Sp={ownerIndex} Id={actionId}({actName}) Step={uniqueId}] {hexTail}");
 
                 // 1. Würfelwurf (2er-Liste aus 1..6)
-                for (int i = 0; i <= bytes.Length - 13; i++)
+                // 1. Würfelwurf (nur bei Base_RollDice = 3, sonst triggern 2er-Opferlisten in Id=35)  /// <= NEUE ZEILE
+                if (actionId == (int)CatanGameActionId.Base_RollDice)                               /// <= NEUER BLOCK START
                 {
-                    if (bytes[i] == 0x08 &&
-                        bytes[i + 1] == 0x00 && bytes[i + 2] == 0x00 && bytes[i + 3] == 0x00 && bytes[i + 4] == 0x02)
+                    for (int i = 0; i <= bytes.Length - 13; i++)
                     {
-                        int d1 = (bytes[i + 5] << 24) | (bytes[i + 6] << 16) | (bytes[i + 7] << 8) | bytes[i + 8];
-                        int d2 = (bytes[i + 9] << 24) | (bytes[i + 10] << 16) | (bytes[i + 11] << 8) | bytes[i + 12];
-
-                        if (d1 >= 1 && d1 <= 6 && d2 >= 1 && d2 <= 6)
+                        if (bytes[i] == 0x08 &&
+                            bytes[i + 1] == 0x00 && bytes[i + 2] == 0x00 && bytes[i + 3] == 0x00 && bytes[i + 4] == 0x02)
                         {
-                            int rollSum = d1 + d2;
-                            summary = $"WÜRFEL: {d1} + {d2} = {rollSum}";
-                            this.BeginInvoke((Action)(() =>
+                            int d1 = (bytes[i + 5] << 24) | (bytes[i + 6] << 16) | (bytes[i + 7] << 8) | bytes[i + 8];
+                            int d2 = (bytes[i + 9] << 24) | (bytes[i + 10] << 16) | (bytes[i + 11] << 8) | bytes[i + 12];
+
+                            if (d1 >= 1 && d1 <= 6 && d2 >= 1 && d2 <= 6)
                             {
-                                if (_processedActionKeys.Add(dedupKey))
+                                int rollSum = d1 + d2;
+                                summary = $"WÜRFEL: {d1} + {d2} = {rollSum}";
+                                this.BeginInvoke((Action)(() =>
                                 {
-                                    if (ownerIndex >= 0) _activePlayerIndex = ownerIndex;
-                                    _activeTradeOffer = "";
-                                    _lastDiceText = $"{d1}+{d2}={rollSum}";
-                                    _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} Wurf {_lastDiceText}";
-                                    if (source != "REJOIN" && ownerIndex == _myPlayerIndex) StopMyTurnTimer();
-                                    DistributeDiceIncome(rollSum);
-                                    UpdateProtocolPreview(force: true);
-                                }
-                            }));
-                            return true;
+                                    if (_processedActionKeys.Add(dedupKey))
+                                    {
+                                        if (ownerIndex >= 0) _activePlayerIndex = ownerIndex;
+                                        _activeTradeOffer = "";
+                                        _lastDiceText = $"{d1}+{d2}={rollSum}";
+                                        _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} Wurf {_lastDiceText}";
+                                        if (source != "REJOIN" && ownerIndex == _myPlayerIndex) StopMyTurnTimer();
+                                        DistributeDiceIncome(rollSum);
+                                        UpdateProtocolPreview(force: true);
+                                    }
+                                }));
+                                return true;
+                            }
                         }
                     }
-                }
+                }                                                                                   /// <= NEUER BLOCK ENDE
 
                 // 2. Alle weiteren Spielaktionen auf UI-Thread anwenden
                 this.BeginInvoke((Action)(() =>
@@ -608,10 +612,27 @@ namespace CoreWebView2
                         if (victim.TotalCards > 0)
                         {
                             victim.TotalCards = Math.Max(0, victim.TotalCards - 1);
-                            victim.HandUncertain = true;
                             player.TotalCards++;
-                            player.UnknownGained++;
-                            player.HandUncertain = true;
+
+                            // Hat das Opfer genau 1 sichere Ressourcensorte > 0, ziehen wir sie direkt ab  /// <= NEUER BLOCK START
+                            int nonZeroCount = 0;
+                            int onlyResIdx = -1;
+                            for (int r = 0; r < 5; r++)
+                            {
+                                if (victim.Res[r] > 0) { nonZeroCount++; onlyResIdx = r; }
+                            }
+
+                            if (nonZeroCount == 1 && !victim.HandUncertain && victim.UnknownGained == 0)
+                            {
+                                victim.Res[onlyResIdx]--;
+                                player.Res[onlyResIdx]++;
+                            }
+                            else
+                            {
+                                victim.HandUncertain = true;
+                                player.UnknownGained++;
+                                player.HandUncertain = true;
+                            }                                                                       /// <= NEUER BLOCK ENDE
                         }
                         _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} klaut von {GetShortPlayerLabel(victimId)}";
                     }
