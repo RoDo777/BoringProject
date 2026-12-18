@@ -1,10 +1,5 @@
-//=========================================================== 17:12 22:57 =
-// Aenderungen in CatanBoardControl.cs:
-// - 4 Eck-Boxen etwas breiter und kompakter in der Hoehe (fuer 1 gemeinsame Ressourcen-Reihe)
-// - Groessere Ressourcen-Quadrate mit zentrierter Anzahl direkt IM Quadrat (ohne Klammern, automatischer Hell/Dunkel-Kontrast)
-// - Enge Paare: [Holz][Lehm] + Abstand + [Weiz][Schaf] + gleicher Abstand + [Erz]
-// - Insel leicht nach links verschoben (originX), damit die rechten Haefen mehr Luft zum Rand haben
-// - 30s-Countdown sitzt sauber ueber der unteren linken Box
+//=========================================================== 18:12 19:26 =
+// CatanBoardControl.cs (komplett - 1-Klick-Copy -> Strg+A -> Strg+V)
 
 using System.Drawing.Drawing2D;
 using System.ComponentModel;
@@ -60,7 +55,8 @@ namespace CoreWebView2
         public int Rank { get; set; } = 1;
         public int[] Res { get; set; } = new int[5]; // 0=Holz, 1=Lehm, 2=Schaf/Wolle, 3=Weizen, 4=Erz
         public bool HandUncertain { get; set; }
-        public int TotalCards { get; set; }                                                            /// <= NEUE ZEILE
+        public int TotalCards { get; set; }
+        public int UnknownGained { get; set; }
     }
 
     public class CatanBoardControl : Control
@@ -116,12 +112,16 @@ namespace CoreWebView2
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public bool TurnCountdownVisible { get; set; } = true;
 
+        public event Action<int, int>? OwnResourceAdjusted;
+        private readonly RectangleF[] _ownResSquareRects = new RectangleF[5];
+
         public CatanBoardControl()
         {
             DoubleBuffered = true;
             ResizeRedraw = true;
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
             BackColor = Color.FromArgb(70, 130, 180);
+            MouseClick += CatanBoardControl_MouseClick;
         }
 
         public void ResetPieces()
@@ -129,6 +129,28 @@ namespace CoreWebView2
             Buildings.Clear();
             Roads.Clear();
             Invalidate();
+        }
+
+        private void CatanBoardControl_MouseClick(object? sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left || PlayerHuds == null) return;
+            var ownHud = PlayerHuds.FirstOrDefault(h => h.PlayerId == MyPlayerId);
+            if (ownHud == null || ownHud.Res == null || ownHud.Res.Length < 5) return;
+
+            int unknownOut = Math.Max(0, (ownHud.Res.Sum() + ownHud.UnknownGained) - ownHud.TotalCards);
+            if (unknownOut == 0 && ownHud.UnknownGained == 0) return;
+
+            for (int i = 0; i < 5; i++)
+            {
+                if (_ownResSquareRects[i].Contains(e.Location))
+                {
+                    if (unknownOut > 0 && ownHud.Res[i] > 0)
+                        OwnResourceAdjusted?.Invoke(i, -1);
+                    else if (ownHud.UnknownGained > 0)
+                        OwnResourceAdjusted?.Invoke(i, +1);
+                    return;
+                }
+            }
         }
 
         public void MoveRobberTo(int targetX, int targetY)
@@ -537,7 +559,7 @@ namespace CoreWebView2
                 g.DrawString($"{hud.Rank}.", rankFont, rankBrush, pillRect, sfCenter);
             }
 
-            float sideBadgeW = Math.Max(28f, pillH * 1.35f);                                           /// <= NEUER BLOCK START
+            float sideBadgeW = Math.Max(28f, pillH * 1.35f);
             float sideBadgeH = pillH * 0.82f;
             float badgeY = pillRect.Y + (pillH - sideBadgeH) * 0.5f;
 
@@ -555,32 +577,39 @@ namespace CoreWebView2
                 g.DrawString(hud.TotalCards.ToString(), lFont, lTxtBrush, leftRect, sfBadge);
             }
 
-            // 3. Rechts vom Rang (über Erz): Unsicherheits-Differenz (nur falls diff != 0)
+            // 3. Rechts vom Rang (ueber Erz): Unsicherheits-Differenz (+X, -X oder +X/-Y)
             int totalKnown = (hud.Res != null) ? hud.Res.Sum() : 0;
-            int diff = hud.TotalCards - totalKnown;
-            if (diff != 0)
+            int unknownIn = Math.Max(0, hud.UnknownGained);
+            int unknownOut = Math.Max(0, (totalKnown + unknownIn) - hud.TotalCards);
+            if (unknownIn > 0 || unknownOut > 0)
             {
-                var rightRect = new RectangleF(rect.Right - sideBadgeW - 6f, badgeY, sideBadgeW, sideBadgeH);
+                string diffStr = (unknownIn > 0 && unknownOut > 0) ? $"+{unknownIn}/-{unknownOut}" :
+                                 (unknownIn > 0 ? $"+{unknownIn}" : $"-{unknownOut}");
 
-                Color badgeBg = diff < 0 ? Color.FromArgb(250, 225, 225) : Color.FromArgb(225, 240, 250);
-                Color badgeTxt = diff < 0 ? Color.FromArgb(190, 25, 25) : Color.FromArgb(20, 95, 170);
+                float rW = (unknownIn > 0 && unknownOut > 0) ? sideBadgeW * 1.35f : sideBadgeW;
+                var rightRect = new RectangleF(rect.Right - rW - 6f, badgeY, rW, sideBadgeH);
+
+                Color badgeBg = (unknownIn > 0 && unknownOut > 0) ? Color.FromArgb(242, 232, 250) :
+                                (unknownOut > 0 ? Color.FromArgb(250, 225, 225) : Color.FromArgb(225, 240, 250));
+                Color badgeTxt = (unknownIn > 0 && unknownOut > 0) ? Color.FromArgb(120, 45, 165) :
+                                 (unknownOut > 0 ? Color.FromArgb(190, 25, 25) : Color.FromArgb(20, 95, 170));
 
                 using var rPath = CreateRoundedRect(rightRect, 5f);
                 using var rBrush = new SolidBrush(badgeBg);
                 using var rBorder = new Pen(badgeTxt, 1.2f);
-                using var rFont = new Font("Consolas", Math.Max(10f, sideBadgeH * 0.65f), FontStyle.Bold, GraphicsUnit.Pixel);
+                float fSize = (unknownIn > 0 && unknownOut > 0) ? Math.Max(8.5f, sideBadgeH * 0.52f) : Math.Max(10f, sideBadgeH * 0.65f);
+                using var rFont = new Font("Consolas", fSize, FontStyle.Bold, GraphicsUnit.Pixel);
                 using var rTxtBrush = new SolidBrush(badgeTxt);
 
                 g.FillPath(rBrush, rPath);
                 g.DrawPath(rBorder, rPath);
 
-                string diffStr = diff > 0 ? $"+{diff}" : $"{diff}";
                 var sfBadge = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
                 g.DrawString(diffStr, rFont, rTxtBrush, rightRect, sfBadge);
-            }                                                                                          /// <= NEUER BLOCK ENDE
+            }
 
             // 1 gemeinsame Reihe mit 5 grossen Quadraten (Zahl IM Quadrat):
-            // [Holz][Lehm]  <-- Abstand -->  [Weiz][Schaf]  <-- gleicher Abstand -->  [Erz]
+            // [Holz][Lehm]  <-- Abstand -->  [Schaf][Weiz]  <-- gleicher Abstand -->  [Erz]
             int[] res = (hud.Res != null && hud.Res.Length >= 5) ? hud.Res : new int[5];
             float availRowH = rect.Bottom - pillRect.Bottom - 8f;
             float maxSqByW = (rect.Width - 26f) / 5.7f;
@@ -594,15 +623,25 @@ namespace CoreWebView2
 
             float xWood = startX;
             float xClay = xWood + sq + pairGap;
-            float xSheep = xClay + sq + groupGap;                                      /// <= GEAENDERT (Schaf an 3. Stelle)
-            float xWheat = xSheep + sq + pairGap;                                      /// <= GEAENDERT (Weizen an 4. Stelle)
-            float xOre = xWheat + sq + groupGap;                                       /// <= GEAENDERT (Abstand ab Weizen)
+            float xSheep = xClay + sq + groupGap;
+            float xWheat = xSheep + sq + pairGap;
+            float xOre = xWheat + sq + groupGap;
 
             DrawResSquare(g, xWood, centerY, sq, GetTerrainColor("Wood"), res[0]);
             DrawResSquare(g, xClay, centerY, sq, GetTerrainColor("Clay"), res[1]);
-            DrawResSquare(g, xSheep, centerY, sq, GetTerrainColor("Sheep"), res[2]);   /// <= GEAENDERT (res[2] Schaf)
-            DrawResSquare(g, xWheat, centerY, sq, GetTerrainColor("Wheat"), res[3]);   /// <= GEAENDERT (res[3] Weizen)
+            DrawResSquare(g, xSheep, centerY, sq, GetTerrainColor("Sheep"), res[2]);
+            DrawResSquare(g, xWheat, centerY, sq, GetTerrainColor("Wheat"), res[3]);
             DrawResSquare(g, xOre, centerY, sq, Color.FromArgb(165, 175, 185), res[4]);
+
+            if (hud.PlayerId == MyPlayerId)
+            {
+                float halfSq = sq * 0.5f;
+                _ownResSquareRects[0] = new RectangleF(xWood, centerY - halfSq, sq, sq);
+                _ownResSquareRects[1] = new RectangleF(xClay, centerY - halfSq, sq, sq);
+                _ownResSquareRects[2] = new RectangleF(xSheep, centerY - halfSq, sq, sq);
+                _ownResSquareRects[3] = new RectangleF(xWheat, centerY - halfSq, sq, sq);
+                _ownResSquareRects[4] = new RectangleF(xOre, centerY - halfSq, sq, sq);
+            }
         }
 
         private static void DrawResSquare(Graphics g, float x, float centerY, float sq, Color resColor, int count)
@@ -845,4 +884,5 @@ namespace CoreWebView2
         }
     }
 }
+// Naechste Datei: Form1.cs (bitte "weiter" senden)
 //======================================================================

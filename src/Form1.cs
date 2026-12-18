@@ -1,9 +1,5 @@
-//=========================================================== 17:12 21:02 =
-// Datei 2 von 2: Form1.cs (1-Klick-Copy direkt kompilierbar)
-// Neu enthalten:
-// - SyncBoardPlayerHuds() in UpdateProtocolPreview(): uebertraegt Rang (1, 2, 2, 4), MyPlayerId und alle 5 Ressourcen-Zaehler live in die 4 Eck-Boxen auf der Analyse-Insel
-// - Alle bisherigen Features (ELO-Delta, 30s-Timer, Startspieler, BOT, Haefen, 8+2 SP) vollstaendig erhalten
-// Direkt mit Copy -> Strg + A -> Strg + V in Form1.cs einfuegen und mit F5 testen.
+//=========================================================== 18:12 19:28 =
+// Form1.cs (komplett - 1-Klick-Copy -> Strg+A -> Strg+V)
 
 using System.Text;
 using System.Text.Json;
@@ -22,10 +18,10 @@ namespace CoreWebView2
             this.Size = new Size(1600, 920);
             this.MinimumSize = new Size(1200, 750);
 
-            var bottomScreen = Screen.AllScreens.OrderByDescending(s => s.Bounds.Top).First(); /// <= NEUER BLOCK START
+            var bottomScreen = Screen.AllScreens.OrderByDescending(s => s.Bounds.Top).First();
             this.StartPosition = FormStartPosition.Manual;
             this.Location = bottomScreen.WorkingArea.Location;
-            this.WindowState = FormWindowState.Maximized;                                      /// <= NEUER BLOCK ENDE
+            this.WindowState = FormWindowState.Maximized;
 
             this.BackColor = Color.FromArgb(24, 24, 28);
         }
@@ -141,6 +137,25 @@ namespace CoreWebView2
             _boardView = new CatanBoardControl();
             this.Controls.Add(_boardView);
             _boardView.BringToFront();
+
+            _boardView.OwnResourceAdjusted += (resIdx, delta) =>
+            {
+                if (_myPlayerIndex >= 0 && _players.TryGetValue(_myPlayerIndex, out var me))
+                {
+                    if (delta < 0 && me.Res[resIdx] > 0)
+                    {
+                        me.Res[resIdx]--;
+                    }
+                    else if (delta > 0 && me.UnknownGained > 0)
+                    {
+                        me.Res[resIdx]++;
+                        me.UnknownGained--;
+                    }
+                    if (me.TotalCards == me.Res.Sum() && me.UnknownGained == 0)
+                        me.HandUncertain = false;
+                    UpdateProtocolPreview(force: true);
+                }
+            };
 
             InitCockpitControls();
             ResetMatchState(keepNames: false);
@@ -263,11 +278,7 @@ namespace CoreWebView2
             _btnCopyDump.FlatAppearance.BorderSize = 0;
             _btnCopyDump.Click += (s, e) =>
             {
-                //string dump = _actionDump.Length > 0 ? _actionDump.ToString() : "Noch keine Aktionen aufgezeichnet.";
-                //Clipboard.SetText(dump);
-                //_btnCopyDump.Text = "Dump kopiert";
-
-                string dump;                                                                          /// <= NEUER BLOCK START
+                string dump;
                 if (_actionDump.Length == 0)
                 {
                     dump = "Noch keine Aktionen aufgezeichnet.";
@@ -282,7 +293,7 @@ namespace CoreWebView2
                     dump = string.Join(Environment.NewLine, allLines.Skip(Math.Max(0, allLines.Length - 20)));
                 }
                 Clipboard.SetText(dump);
-                _btnCopyDump.Text = Control.ModifierKeys.HasFlag(Keys.Shift) ? "Alles kopiert" : "Mini (20)"; /// <= NEUER BLOCK ENDE
+                _btnCopyDump.Text = Control.ModifierKeys.HasFlag(Keys.Shift) ? "Alles kopiert" : "Mini (20)";
 
                 var t = new System.Windows.Forms.Timer { Interval = 1200 };
                 t.Tick += (s2, e2) => { _btnCopyDump.Text = "Action-Dump"; t.Stop(); t.Dispose(); };
@@ -685,7 +696,8 @@ namespace CoreWebView2
                     Rank = rank,
                     Res = (int[])p.Res.Clone(),
                     HandUncertain = p.HandUncertain,
-                    TotalCards = p.TotalCards                                                          /// <= NEUE ZEILE
+                    TotalCards = p.TotalCards,
+                    UnknownGained = p.UnknownGained
                 });
             }
 
@@ -792,22 +804,14 @@ namespace CoreWebView2
             sb.AppendLine(dividerLine);
             sb.AppendLine(FormatRow("Spieler", ColHeader));
             sb.AppendLine(FormatRow("Platz", RankCell));
-
-            // Leerzeile mit Trennstrichen über Ressourcen                                    /// <= NEUE ZEILE
             sb.AppendLine(FormatRow("", _ => ""));
-
             sb.AppendLine(FormatRow("Ressourc.a.Hand", p => $"{p.TotalCards}{(p.HandUncertain ? "*" : "")}"));
-
-            // Neue Zeile "Unsicher?"                                                         /// <= NEUER BLOCK START
             sb.AppendLine(FormatRow("Unsicher?", p =>
             {
                 int diff = p.TotalCards - p.Res.Sum();
                 return diff == 0 ? "-" : (diff > 0 ? $"+{diff}" : $"{diff}");
-            }));                                                                             /// <= NEUER BLOCK ENDE
-
-            // Leerzeile mit Trennstrichen unter Unsicher?                                    /// <= NEUE ZEILE
+            }));
             sb.AppendLine(FormatRow("", _ => ""));
-
             sb.AppendLine(FormatRow("DevCards a.Hand", p => $"{p.DevCardsInHand}"));
             sb.AppendLine(dividerLine);
             sb.AppendLine(FormatRow("Längste Straße", p =>
@@ -946,4 +950,5 @@ namespace CoreWebView2
         }
     }
 }
+// Naechste Datei: Form1.Thrift.cs (bitte "weiter" senden)
 //======================================================================
