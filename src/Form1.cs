@@ -18,6 +18,16 @@ namespace CoreWebView2
         public Form1()
         {
             InitializeComponent();
+            this.Text = "Catan Universe Inspector & Dashboard";
+            this.Size = new Size(1600, 920);
+            this.MinimumSize = new Size(1200, 750);
+
+            var bottomScreen = Screen.AllScreens.OrderByDescending(s => s.Bounds.Top).First(); /// <= NEUER BLOCK START
+            this.StartPosition = FormStartPosition.Manual;
+            this.Location = bottomScreen.WorkingArea.Location;
+            this.WindowState = FormWindowState.Maximized;                                      /// <= NEUER BLOCK ENDE
+
+            this.BackColor = Color.FromArgb(24, 24, 28);
         }
 
         private readonly HashSet<string> _blacklist = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -790,13 +800,6 @@ namespace CoreWebView2
 
             // Neue Zeile "Unsicher?"                                                         /// <= NEUER BLOCK START
             sb.AppendLine(FormatRow("Unsicher?", p =>
-            {
-                int diff = p.TotalCards - p.Res.Sum();
-                return diff == 0 ? "-" : (diff > 0 ? $"+{diff}" : $"{diff}");
-            }));                                                                             /// <= NEUER BLOCK ENDE
-
-            // Neue Zeile für Unsicherheit / Differenz direkt darunter                        /// <= NEUER BLOCK START
-            sb.AppendLine(FormatRow("Unsicherheit", p =>
             {
                 int diff = p.TotalCards - p.Res.Sum();
                 return diff == 0 ? "-" : (diff > 0 ? $"+{diff}" : $"{diff}");

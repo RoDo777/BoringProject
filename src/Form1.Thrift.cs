@@ -217,35 +217,45 @@ namespace CoreWebView2
             int start = -1;
             for (int i = 0; i <= bytes.Length - 20; i++)
             {
-                if (bytes[i] == 0x0C && bytes[i + 1] == 0x07 && bytes[i + 2] == 0xD0)
+                if (bytes[i] == 0x0C && bytes[i + 1] == 0x07 && (bytes[i + 2] == 0xD1 || bytes[i + 2] == 0xD0))  /// <= NEUE ZEILE
                 {
                     start = i + 3;
                     break;
                 }
             }
 
-            // Bei Spieler-Handel (Trade_FinishTrade) gibt es einen Partner, bei Banktausch (Trade_Bank) nicht  /// <= NEUER BLOCK START
-            if (start >= 0 && start + 7 < bytes.Length && bytes[start] == 0x08 && bytes[start + 1] == 0x00 && bytes[start + 2] == 0x01)
-            {
-                partnerId = (bytes[start + 3] << 24) | (bytes[start + 4] << 16) | (bytes[start + 5] << 8) | bytes[start + 6];
-            }
-            int scanStart = start >= 0 ? start : 10;                                                           /// <= NEUER BLOCK ENDE
 
-            int f2 = -1, f3 = -1;
-            for (int i = scanStart; i <= bytes.Length - 6; i++)                                                /// <= GEAENDERT (scanStart)
+            int scanStart = start >= 0 ? start : 10;                                                           /// <= NEUER BLOCK ENDE
+            if (start >= 0 && start + 14 < bytes.Length && bytes[start + 7] == 0x08 && bytes[start + 8] == 0x00 && bytes[start + 9] == 0x02)  /// <= NEUER BLOCK START
             {
-                if (f2 < 0 && bytes[i] == 0x0C && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x02 &&
-                    bytes[i + 3] == 0x0F && bytes[i + 4] == 0x00 && bytes[i + 5] == 0x01)
-                {
-                    f2 = i;
-                }
-                else if (f2 >= 0 && f3 < 0 && bytes[i] == 0x0C && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x03 &&
+                partnerId = (bytes[start + 10] << 24) | (bytes[start + 11] << 16) | (bytes[start + 12] << 8) | (bytes[start + 13]);
+            }       /// <= NEUER BLOCK ENDE
+            /// 
+
+            int f3 = -1;                                                                               /// <= NEUER BLOCK START
+            for (int i = bytes.Length - 6; i >= scanStart; i--)
+            {
+                if (bytes[i] == 0x0C && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x03 &&
                     bytes[i + 3] == 0x0F && bytes[i + 4] == 0x00 && bytes[i + 5] == 0x01)
                 {
                     f3 = i;
                     break;
                 }
             }
+
+            int f2 = -1;
+            if (f3 > scanStart)
+            {
+                for (int i = f3 - 6; i >= scanStart; i--)
+                {
+                    if (bytes[i] == 0x0C && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x02 &&
+                        bytes[i + 3] == 0x0F && bytes[i + 4] == 0x00 && bytes[i + 5] == 0x01)
+                    {
+                        f2 = i;
+                        break;
+                    }
+                }
+            }                                                                                          /// <= NEUER BLOCK ENDE
 
             if (f2 < 0 || f3 < 0) return false;
             giveList = ExtractResourceEntries(bytes, f2, f3);
@@ -257,7 +267,7 @@ namespace CoreWebView2
             resIdx = -1;
             for (int i = 0; i <= bytes.Length - 10; i++)
             {
-                if (bytes[i] == 0x0C && bytes[i + 1] == 0x03 && bytes[i + 2] == 0xF5)
+                if (bytes[i] == 0x0C && bytes[i + 1] == 0x03 && (bytes[i + 2] == 0xF2 || bytes[i + 2] == 0xF5)) /// <= NEUE ZEILE
                 {
                     for (int k = i + 3; k <= Math.Min(bytes.Length - 7, i + 25); k++)
                     {
@@ -348,7 +358,9 @@ namespace CoreWebView2
                 string dedupKey = $"{actionId}:{ownerIndex}:{uniqueId}:{(bytes.Length > 24 ? BitConverter.ToString(bytes, bytes.Length - 8, 8) : bytes.Length)}";
 
                 string actName = Enum.IsDefined(typeof(CatanGameActionId), actionId) ? ((CatanGameActionId)actionId).ToString() : $"#{actionId}";
-                int tailLen = Math.Min(96, bytes.Length);
+                int maxTail = (actionId == 500 || actionId == 502 || actionId == 5) ? 300 : 96;        /// <= NEUER BLOCK START
+                int tailLen = Math.Min(maxTail, bytes.Length);                                         /// <= NEUER BLOCK ENDE
+
                 string hexTail = BitConverter.ToString(bytes, bytes.Length - tailLen, tailLen);
                 AppendActionDumpLine($"[{source} Sp={ownerIndex} Id={actionId}({actName}) Step={uniqueId}] {hexTail}");
 
@@ -476,7 +488,7 @@ namespace CoreWebView2
                     break;
 
                 case (int)CatanGameActionId.Base_BuildCity:
-                    ConsumeKnownResources(player, (3, 2), (4, 3));                                     /// <= NEUE ZEILE (immer 2 Weiz + 3 Erz abziehen)
+                    
                     if (TryExtractVertexPosition(bytes, out var ch1, out var ch2, out var ch3))
                     {
                         string vKey = CatanBoardControl.MakeVertexKey(ch1, ch2, ch3);
@@ -487,7 +499,6 @@ namespace CoreWebView2
                             if (uiB != null) uiB.IsCity = true;
                             player.SettlementsCount = Math.Max(0, player.SettlementsCount - 1);
                             player.CitiesCount++;
-                            ConsumeKnownResources(player, (3, 2), (4, 3));
                             _boardView.Invalidate();
                             _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} Stadt {rec.Label}";
                         }
