@@ -60,6 +60,7 @@ namespace CoreWebView2
         public int Rank { get; set; } = 1;
         public int[] Res { get; set; } = new int[5]; // 0=Holz, 1=Lehm, 2=Schaf/Wolle, 3=Weizen, 4=Erz
         public bool HandUncertain { get; set; }
+        public int TotalCards { get; set; }                                                            /// <= NEUE ZEILE
     }
 
     public class CatanBoardControl : Control
@@ -535,6 +536,48 @@ namespace CoreWebView2
                 var sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
                 g.DrawString($"{hud.Rank}.", rankFont, rankBrush, pillRect, sfCenter);
             }
+
+            float sideBadgeW = Math.Max(28f, pillH * 1.35f);                                           /// <= NEUER BLOCK START
+            float sideBadgeH = pillH * 0.82f;
+            float badgeY = pillRect.Y + (pillH - sideBadgeH) * 0.5f;
+
+            // 2. Links vom Rang: Reale Handkarten-Gesamtzahl aus dem Spiel
+            var leftRect = new RectangleF(rect.X + 6f, badgeY, sideBadgeW, sideBadgeH);
+            using (var lPath = CreateRoundedRect(leftRect, 5f))
+            using (var lBrush = new SolidBrush(Color.FromArgb(245, 245, 240)))
+            using (var lBorder = new Pen(Color.FromArgb(100, 0, 0, 0), 1f))
+            using (var lFont = new Font("Consolas", Math.Max(10f, sideBadgeH * 0.65f), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var lTxtBrush = new SolidBrush(Color.FromArgb(30, 30, 30)))
+            {
+                g.FillPath(lBrush, lPath);
+                g.DrawPath(lBorder, lPath);
+                var sfBadge = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                g.DrawString(hud.TotalCards.ToString(), lFont, lTxtBrush, leftRect, sfBadge);
+            }
+
+            // 3. Rechts vom Rang (über Erz): Unsicherheits-Differenz (nur falls diff != 0)
+            int totalKnown = (hud.Res != null) ? hud.Res.Sum() : 0;
+            int diff = hud.TotalCards - totalKnown;
+            if (diff != 0)
+            {
+                var rightRect = new RectangleF(rect.Right - sideBadgeW - 6f, badgeY, sideBadgeW, sideBadgeH);
+
+                Color badgeBg = diff < 0 ? Color.FromArgb(250, 225, 225) : Color.FromArgb(225, 240, 250);
+                Color badgeTxt = diff < 0 ? Color.FromArgb(190, 25, 25) : Color.FromArgb(20, 95, 170);
+
+                using var rPath = CreateRoundedRect(rightRect, 5f);
+                using var rBrush = new SolidBrush(badgeBg);
+                using var rBorder = new Pen(badgeTxt, 1.2f);
+                using var rFont = new Font("Consolas", Math.Max(10f, sideBadgeH * 0.65f), FontStyle.Bold, GraphicsUnit.Pixel);
+                using var rTxtBrush = new SolidBrush(badgeTxt);
+
+                g.FillPath(rBrush, rPath);
+                g.DrawPath(rBorder, rPath);
+
+                string diffStr = diff > 0 ? $"+{diff}" : $"{diff}";
+                var sfBadge = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                g.DrawString(diffStr, rFont, rTxtBrush, rightRect, sfBadge);
+            }                                                                                          /// <= NEUER BLOCK ENDE
 
             // 1 gemeinsame Reihe mit 5 grossen Quadraten (Zahl IM Quadrat):
             // [Holz][Lehm]  <-- Abstand -->  [Weiz][Schaf]  <-- gleicher Abstand -->  [Erz]

@@ -674,7 +674,8 @@ namespace CoreWebView2
                     PlayerId = p.Index,
                     Rank = rank,
                     Res = (int[])p.Res.Clone(),
-                    HandUncertain = p.HandUncertain
+                    HandUncertain = p.HandUncertain,
+                    TotalCards = p.TotalCards                                                          /// <= NEUE ZEILE
                 });
             }
 
@@ -781,7 +782,29 @@ namespace CoreWebView2
             sb.AppendLine(dividerLine);
             sb.AppendLine(FormatRow("Spieler", ColHeader));
             sb.AppendLine(FormatRow("Platz", RankCell));
+
+            // Leerzeile mit Trennstrichen über Ressourcen                                    /// <= NEUE ZEILE
+            sb.AppendLine(FormatRow("", _ => ""));
+
             sb.AppendLine(FormatRow("Ressourc.a.Hand", p => $"{p.TotalCards}{(p.HandUncertain ? "*" : "")}"));
+
+            // Neue Zeile "Unsicher?"                                                         /// <= NEUER BLOCK START
+            sb.AppendLine(FormatRow("Unsicher?", p =>
+            {
+                int diff = p.TotalCards - p.Res.Sum();
+                return diff == 0 ? "-" : (diff > 0 ? $"+{diff}" : $"{diff}");
+            }));                                                                             /// <= NEUER BLOCK ENDE
+
+            // Neue Zeile für Unsicherheit / Differenz direkt darunter                        /// <= NEUER BLOCK START
+            sb.AppendLine(FormatRow("Unsicherheit", p =>
+            {
+                int diff = p.TotalCards - p.Res.Sum();
+                return diff == 0 ? "-" : (diff > 0 ? $"+{diff}" : $"{diff}");
+            }));                                                                             /// <= NEUER BLOCK ENDE
+
+            // Leerzeile mit Trennstrichen unter Unsicher?                                    /// <= NEUE ZEILE
+            sb.AppendLine(FormatRow("", _ => ""));
+
             sb.AppendLine(FormatRow("DevCards a.Hand", p => $"{p.DevCardsInHand}"));
             sb.AppendLine(dividerLine);
             sb.AppendLine(FormatRow("Längste Straße", p =>

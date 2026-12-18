@@ -599,7 +599,7 @@ namespace CoreWebView2
                                     _boardView != null && _boardView.Buildings.Count == 0 &&
                                     (_turnTimer == null || !_turnTimer.Enabled))
                                 {
-                                    StartMyTurnTimer(30);
+                                    StartMyTurnTimer(80);
                                 }
                             }));
                         }

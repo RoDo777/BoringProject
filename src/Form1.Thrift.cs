@@ -476,6 +476,7 @@ namespace CoreWebView2
                     break;
 
                 case (int)CatanGameActionId.Base_BuildCity:
+                    ConsumeKnownResources(player, (3, 2), (4, 3));                                     /// <= NEUE ZEILE (immer 2 Weiz + 3 Erz abziehen)
                     if (TryExtractVertexPosition(bytes, out var ch1, out var ch2, out var ch3))
                     {
                         string vKey = CatanBoardControl.MakeVertexKey(ch1, ch2, ch3);
