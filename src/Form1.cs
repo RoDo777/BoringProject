@@ -253,9 +253,27 @@ namespace CoreWebView2
             _btnCopyDump.FlatAppearance.BorderSize = 0;
             _btnCopyDump.Click += (s, e) =>
             {
-                string dump = _actionDump.Length > 0 ? _actionDump.ToString() : "Noch keine Aktionen aufgezeichnet.";
+                //string dump = _actionDump.Length > 0 ? _actionDump.ToString() : "Noch keine Aktionen aufgezeichnet.";
+                //Clipboard.SetText(dump);
+                //_btnCopyDump.Text = "Dump kopiert";
+
+                string dump;                                                                          /// <= NEUER BLOCK START
+                if (_actionDump.Length == 0)
+                {
+                    dump = "Noch keine Aktionen aufgezeichnet.";
+                }
+                else if (Control.ModifierKeys.HasFlag(Keys.Shift))
+                {
+                    dump = _actionDump.ToString();
+                }
+                else
+                {
+                    var allLines = _actionDump.ToString().Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+                    dump = string.Join(Environment.NewLine, allLines.Skip(Math.Max(0, allLines.Length - 20)));
+                }
                 Clipboard.SetText(dump);
-                _btnCopyDump.Text = "Dump kopiert";
+                _btnCopyDump.Text = Control.ModifierKeys.HasFlag(Keys.Shift) ? "Alles kopiert" : "Mini (20)"; /// <= NEUER BLOCK ENDE
+
                 var t = new System.Windows.Forms.Timer { Interval = 1200 };
                 t.Tick += (s2, e2) => { _btnCopyDump.Text = "Action-Dump"; t.Stop(); t.Dispose(); };
                 t.Start();

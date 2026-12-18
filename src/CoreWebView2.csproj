@@ -1,0 +1,37 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="CatanBoardControlOLD2.cs" />
+    <Compile Remove="CatanBoardControlOLDV1.cs" />
+    <Compile Remove="CatanBoardControl_NEW_FROM_KI_V1.cs" />
+    <Compile Remove="CatanBoardControl_NEW_FROM_KI_V3.cs" />
+    <Compile Remove="Form1_NEW_FROM_KI_V1.cs" />
+    <Compile Remove="Form1_NEW_FROM_KI_V2.cs" />
+    <Compile Remove="Form1_NEW_FROM_KI_V3.cs" />
+    <Compile Remove="Neuer_Code_von_KI_Buildings_und_Roads.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Remove="Form1.Thrift.resx" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Remove="CatanBoardControl_NEU_MURKS.csmurks" />
+    <None Remove="Form1.Network_NEU_MURKS.csmurks" />
+    <None Remove="Form1_NEU_MURKS.csmurks" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="ApacheThrift" Version="0.25.0" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+  </ItemGroup>
+
+</Project>

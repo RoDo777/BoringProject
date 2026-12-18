@@ -189,7 +189,7 @@ namespace CoreWebView2
                     int cnt = (bytes[i + 10] << 24) | (bytes[i + 11] << 16) | (bytes[i + 12] << 8) | bytes[i + 13];
                     if (cnt <= 0 || cnt > 20) continue;
 
-                    int searchEnd = Math.Min(limit - 7, i + 40);
+                    int searchEnd = Math.Min(limit - 7, i + 45);
                     for (int k = i + 14; k <= searchEnd; k++)
                     {
                         if (bytes[k] == 0x08 && bytes[k + 1] == 0x00 && bytes[k + 2] == 0xC8)
@@ -223,15 +223,16 @@ namespace CoreWebView2
                     break;
                 }
             }
-            if (start < 0) return false;
 
-            if (start + 7 < bytes.Length && bytes[start] == 0x08 && bytes[start + 1] == 0x00 && bytes[start + 2] == 0x01)
+            // Bei Spieler-Handel (Trade_FinishTrade) gibt es einen Partner, bei Banktausch (Trade_Bank) nicht  /// <= NEUER BLOCK START
+            if (start >= 0 && start + 7 < bytes.Length && bytes[start] == 0x08 && bytes[start + 1] == 0x00 && bytes[start + 2] == 0x01)
             {
                 partnerId = (bytes[start + 3] << 24) | (bytes[start + 4] << 16) | (bytes[start + 5] << 8) | bytes[start + 6];
             }
+            int scanStart = start >= 0 ? start : 10;                                                           /// <= NEUER BLOCK ENDE
 
             int f2 = -1, f3 = -1;
-            for (int i = start; i <= bytes.Length - 6; i++)
+            for (int i = scanStart; i <= bytes.Length - 6; i++)                                                /// <= GEAENDERT (scanStart)
             {
                 if (f2 < 0 && bytes[i] == 0x0C && bytes[i + 1] == 0x00 && bytes[i + 2] == 0x02 &&
                     bytes[i + 3] == 0x0F && bytes[i + 4] == 0x00 && bytes[i + 5] == 0x01)
@@ -251,7 +252,6 @@ namespace CoreWebView2
             getList = ExtractResourceEntries(bytes, f3, bytes.Length);
             return giveList.Count > 0 || getList.Count > 0;
         }
-
         private static bool TryExtractMonopolyResource(byte[] bytes, out int resIdx)
         {
             resIdx = -1;
@@ -310,6 +310,14 @@ namespace CoreWebView2
                     if (p.UnknownGained >= deficit) p.UnknownGained -= deficit;
                     else { p.UnknownGained = 0; p.HandUncertain = true; }
                 }
+
+
+            }
+            if (p.TotalCards == 0)                                                                   /// <= NEUER BLOCK START
+            {
+                Array.Clear(p.Res);
+                p.UnknownGained = 0;
+                p.HandUncertain = false;
             }
         }
 
@@ -530,7 +538,7 @@ namespace CoreWebView2
                                     nextPlayer = allSecondDone ? ownerIndex : (ownerIndex - 1 + n) % n;
                                 }
 
-                                if (nextPlayer == _myPlayerIndex) StartMyTurnTimer(30);
+                                if (nextPlayer == _myPlayerIndex) StartMyTurnTimer(80);
                                 else if (ownerIndex == _myPlayerIndex) StopMyTurnTimer();
                             }
                         }
@@ -670,7 +678,7 @@ namespace CoreWebView2
                     _lastActionHint = $"{GetShortPlayerLabel(ownerIndex)} Zugende";
                     if (source != "REJOIN")
                     {
-                        if (_activePlayerIndex == _myPlayerIndex && _myPlayerIndex >= 0) StartMyTurnTimer(30);
+                        if (_activePlayerIndex == _myPlayerIndex && _myPlayerIndex >= 0) StartMyTurnTimer(80);
                         else if (ownerIndex == _myPlayerIndex) StopMyTurnTimer();
                     }
                     break;

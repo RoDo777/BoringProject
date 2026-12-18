@@ -551,14 +551,14 @@ namespace CoreWebView2
 
             float xWood = startX;
             float xClay = xWood + sq + pairGap;
-            float xWheat = xClay + sq + groupGap;
-            float xSheep = xWheat + sq + pairGap;
-            float xOre = xSheep + sq + groupGap;
+            float xSheep = xClay + sq + groupGap;                                      /// <= GEAENDERT (Schaf an 3. Stelle)
+            float xWheat = xSheep + sq + pairGap;                                      /// <= GEAENDERT (Weizen an 4. Stelle)
+            float xOre = xWheat + sq + groupGap;                                       /// <= GEAENDERT (Abstand ab Weizen)
 
             DrawResSquare(g, xWood, centerY, sq, GetTerrainColor("Wood"), res[0]);
             DrawResSquare(g, xClay, centerY, sq, GetTerrainColor("Clay"), res[1]);
-            DrawResSquare(g, xWheat, centerY, sq, GetTerrainColor("Wheat"), res[3]);
-            DrawResSquare(g, xSheep, centerY, sq, GetTerrainColor("Sheep"), res[2]);
+            DrawResSquare(g, xSheep, centerY, sq, GetTerrainColor("Sheep"), res[2]);   /// <= GEAENDERT (res[2] Schaf)
+            DrawResSquare(g, xWheat, centerY, sq, GetTerrainColor("Wheat"), res[3]);   /// <= GEAENDERT (res[3] Weizen)
             DrawResSquare(g, xOre, centerY, sq, Color.FromArgb(165, 175, 185), res[4]);
         }
 
